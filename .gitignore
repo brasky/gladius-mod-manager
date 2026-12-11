@@ -1,0 +1,25 @@
+# Build output
+bin/
+obj/
+artifacts/
+*.user
+.vs/
+.idea/
+TestResults/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# NEVER commit game content. Extracted or rebuilt game data stays local.
+/work/
+/extracted/
+/out/
+*.xbe
+*.bec
+*.iso
+*.xiso
+DefaultPackage
+Data[0-9][0-9][0-9][0-9]

@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Gladius.Formats</RootNamespace>
+    <Description>Readers (and later writers) for Gladius (original Xbox) containers and asset formats.</Description>
+  </PropertyGroup>
+</Project>

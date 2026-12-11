@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>gmm</AssemblyName>
+    <RootNamespace>Gladius.Cli</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Gladius.Formats\Gladius.Formats.csproj" />
+    <ProjectReference Include="..\Gladius.Build\Gladius.Build.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="..\..\data\known-paths.txt" Link="known-paths.txt" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

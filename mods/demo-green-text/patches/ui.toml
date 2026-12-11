@@ -1,0 +1,12 @@
+# data/config/ui.txt defines the UI text colors as "COLOR <name> <r> <g> <b>".
+# Originals: Default 190 190 190 (grey), Menu 225 168 104 (orange).
+
+[[replace]]
+file = "data/config/ui.txt"
+find = "COLOR Default   190 190 190"
+with = "COLOR Default    60 255  60"
+
+[[replace]]
+file = "data/config/ui.txt"
+find = "COLOR Menu\t225 168 104"
+with = "COLOR Menu\t 60 255  60"

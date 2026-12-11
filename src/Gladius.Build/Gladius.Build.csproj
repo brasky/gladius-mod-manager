@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Gladius.Build</RootNamespace>
+    <Description>Mod loading and patch application.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Tomlyn" Version="2.11.2" />
+  </ItemGroup>
+</Project>
