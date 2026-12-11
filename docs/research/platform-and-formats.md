@@ -155,6 +155,52 @@ expansion TBD), `$$` → archive/disc root.
      At least for these blocks, the emulator doesn't check the data hash tree.
    * Conclusion: for the Microsoft emulator, install must leave the header and hash blocks
      untouched and write only data blocks. Recomputing the hash tree is what breaks it.
+   * Test C: `default.xbe` path string `$$\gladius.bec` → `t:\gladius.bec` (2 bytes), modded
+     archive placed in `T:` → `Emu.exe` exits ~12 s after Play, log `TITLE Fusion exiting, reason = 2`,
+     archive never opened (Z: cache untouched).
+   * Test C1: one byte of an unused `.rdata` debug string changed, nothing else → same exit and log
+     line. **The emulator verifies `default.xbe`** (most likely the XBE section digests under its
+     signature). Code patches are therefore xemu/hardware-only; we don't bypass this.
+
+## 8. Emulated hard drive (Microsoft emulator)
+
+Per-user state is in `%LOCALAPPDATA%\Packages\Xbox360BackwardCompatibil.PrimaryGladius_ksqcvrsvwz2jp\LocalCache\Local\`:
+
+| Path | What |
+|---|---|
+| `VirtualDrive\Harddisk\Cache1\RawPartition` | FATX image (`XTAF`, big-endian, 64 KB clusters, FAT16, cluster 1 at 0x12000, ~2.2 GB). Root holds `Xbox0`, `Xbox1`, `Xbox2` = the original Xbox's `X:`, `Y:`, `Z:` cache partitions |
+| `VirtualDrive\Harddisk\Partition1\Compatibility\Xbox1\TDATA`, `UDATA` | Plain Windows folders = original Xbox `E:\TDATA` / `E:\UDATA` (title data `T:`, saves `U:`) |
+| `logs\stdout.txt` | Emulator log (hardware detection; `TITLE Fusion exiting, reason = N` on title exit) |
+| `Settings.ini` | EmuMenu display/audio settings |
+
+Gladius uses `Z:` as a read cache for the archive (code at `0x1FA260`): on **every** archive open it
+recreates `z:\gladius.bec` (`CREATE_ALWAYS`), sizes it to the disc file, writes the header and
+entry table, and zeroes `z:\gladius.cba`, a bitmap with one bit per entry (26,558 / 8 + 1 = 3,320
+bytes). Entries are copied from disc to the same offset in `z:\gladius.bec` the first time they are
+read, in 2 KB sectors. So nothing placed on `Z:` beforehand survives, and the disc copy is always
+authoritative. Header field `0x0C` (low 24 bits, flags in the top byte) is rounded up to 0x800 and
+used as an allocation size; that rounded value is what differs in the cached header.
+
+## 9. Disc space budget (Microsoft emulator)
+
+The package size is fixed by the signed header, and code can't be patched (§7), so mods must fit in
+the existing 3,382 MB volume.
+
+| Source | Size |
+|---|---|
+| Gaps between files (largest 34 MB, then 29, 20, 11, 10) | 129 MB |
+| Recompressing archive entries with zlib level 9 (sampled: PTTP 96.5%, VERS 96.4%, text 93.8%) | ~16 MB |
+| Zero padding inside files | ~2 MB |
+| Archive textures today (PTTP, 3,106 unique) | 242 MB stored / 415 MB raw |
+| Audio (`data/Audio`, arena banks 1,476 MB, voice 441 MB, music 220 MB) | 2,364 MB |
+| Movies (`data/movies`) | 411 MB |
+
+`gladius.bec` is followed directly by `default.xbe`, and the volume has no free tail. Growing the
+archive therefore means relocating the files after it (allowed: directory entries and file data
+are data blocks, and `default.xbe`'s bytes don't change) and/or freeing space by re-encoding audio
+or movies. Doubling every texture's resolution would need roughly +1.2 GB raw, so full HD texture
+packs need xemu (where GMM builds the image and size is not fixed) and a RAM budget either way
+(64 MB console).
 2. Find the save location and format after a first launch.
 3. Confirm max local players (2 confirmed; 4 believed).
 4. Identify the battle turn loop, action selection for human units, and swing-meter resolution.
