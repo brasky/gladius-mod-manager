@@ -27,6 +27,8 @@ public sealed class GodPackage : IXdvdfsSource
     private readonly long _volumeToLogical;
 
     public string Magic { get; }
+    /// <summary>The stored package signature bytes in file order.</summary>
+    public ReadOnlyMemory<byte> Signature { get; }
     public uint ContentType { get; }
     public uint TitleId { get; }
     public string DisplayName { get; }
@@ -41,6 +43,8 @@ public sealed class GodPackage : IXdvdfsSource
     {
         _dataFiles = dataFiles;
         Magic = Encoding.ASCII.GetString(header, 0, 4);
+        // CON places a certificate before the package signature. LIVE/PIRS place padding after it.
+        Signature = Magic == "CON " ? header.AsMemory(0x1AC, 0x80) : header.AsMemory(0x004, 0x100);
         ContentType = BinaryPrimitives.ReadUInt32BigEndian(header.AsSpan(0x344));
         TitleId = BinaryPrimitives.ReadUInt32BigEndian(header.AsSpan(0x360));
         // SVOD volume descriptor at 0x379.

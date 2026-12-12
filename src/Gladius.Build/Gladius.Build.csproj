@@ -6,4 +6,7 @@
   <ItemGroup>
     <PackageReference Include="Tomlyn" Version="2.11.2" />
   </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Gladius.Formats\Gladius.Formats.csproj" />
+  </ItemGroup>
 </Project>

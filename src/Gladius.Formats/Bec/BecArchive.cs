@@ -80,16 +80,9 @@ public sealed class BecArchive : IDisposable
     /// <summary>Binary search by hash, mirroring the engine's lookup.</summary>
     public bool TryGetEntry(uint hash, out BecEntry entry)
     {
-        int lo = 0, hi = _entries.Length - 1;
-        while (lo <= hi)
-        {
-            int mid = (lo + hi) >>> 1;
-            uint h = _entries[mid].Hash;
-            if (h == hash) { entry = _entries[mid]; return true; }
-            if (h < hash) lo = mid + 1; else hi = mid - 1;
-        }
-        entry = default;
-        return false;
+        int index = IndexOf(hash);
+        entry = index >= 0 ? _entries[index] : default;
+        return index >= 0;
     }
 
     public bool TryGetEntry(string path, out BecEntry entry) => TryGetEntry(BecHash.Compute(path), out entry);
@@ -112,6 +105,187 @@ public sealed class BecArchive : IDisposable
             z.ReadExactly(result);
             return result;
         }
+    }
+
+    /// <summary>Rebuilds a v3 archive within a caller-supplied disc budget, allowing entries to move.</summary>
+    public void Repack(Stream destination, IReadOnlyDictionary<uint, byte[]> replacements, long capacity)
+    {
+        if (Version != 3 || Alignment == 0)
+            throw new NotSupportedException("Repacking requires a version 3 BEC with a valid alignment.");
+
+        var uniquePayloads = new Dictionary<uint, (uint Offset, uint StoredSize)>();
+        var payloadGroups = _entries.Where(e => e.Size != 0).ToLookup(e => e.Offset);
+        var rebuilt = new BecEntry[_entries.Length];
+        long tableEnd = 0x10 + 16L * _entries.Length;
+        destination.SetLength(0);
+        destination.Position = Align(tableEnd);
+        uint maxStored = HeaderUnknown & 0x00FFFFFF;
+
+        // Keep the original physical order and shared offsets for all unchanged payloads.
+        foreach (int i in Enumerable.Range(0, _entries.Length).OrderBy(i => _entries[i].Offset))
+        {
+            BecEntry entry = _entries[i];
+            if (replacements.TryGetValue(entry.Hash, out var replacement))
+            {
+                byte[] bytes = entry.IsCompressed ? Compress(replacement, CompressionLevel.SmallestSize) : replacement;
+                uint stored = entry.IsCompressed ? (uint)bytes.Length : 0;
+                if (stored > 0x00FFFFFF)
+                    throw new NotSupportedException($"Compressed entry {entry.Hash:x8} exceeds the 24-bit BEC size field.");
+                maxStored = Math.Max(maxStored, stored);
+                rebuilt[i] = entry with
+                {
+                    Offset = Append(bytes),
+                    StoredSize = stored,
+                    Size = (uint)replacement.Length,
+                };
+            }
+            else if (entry.Size == 0)
+            {
+                rebuilt[i] = entry;
+            }
+            else
+            {
+                if (!uniquePayloads.TryGetValue(entry.Offset, out var payload))
+                {
+                    var group = payloadGroups[entry.Offset];
+                    uint length = group.Max(e => e.IsCompressed ? e.StoredSize : e.Size);
+                    var bytes = ReadStored(entry.Offset, length);
+                    uint stored = entry.StoredSize;
+                    if (entry.IsCompressed && group.All(e => e.StoredSize == stored))
+                    {
+                        // Only replace a shared stream when every entry agrees on its stored size.
+                        using var input = new ZLibStream(new MemoryStream(bytes), CompressionMode.Decompress);
+                        using var uncompressed = new MemoryStream();
+                        input.CopyTo(uncompressed);
+                        var smaller = Compress(uncompressed.ToArray(), CompressionLevel.Optimal);
+                        if (Align(smaller.Length) < Align(bytes.Length))
+                        {
+                            bytes = smaller;
+                            stored = (uint)bytes.Length;
+                        }
+                    }
+                    payload = (Append(bytes), stored);
+                    uniquePayloads.Add(entry.Offset, payload);
+                }
+                // For groups with mixed formats or lengths, each entry retains its own metadata.
+                uint storedSize = payloadGroups[entry.Offset].All(e => e.StoredSize == entry.StoredSize)
+                    ? payload.StoredSize
+                    : entry.StoredSize;
+                rebuilt[i] = entry with { Offset = payload.Offset, StoredSize = storedSize };
+            }
+        }
+
+        destination.Position = 0;
+        using var header = new BinaryWriter(destination, System.Text.Encoding.UTF8, leaveOpen: true);
+        header.Write(MagicValue);
+        header.Write(Version);
+        header.Write(Alignment);
+        header.Write(_entries.Length);
+        header.Write((HeaderUnknown & 0xFF000000) | maxStored);
+        foreach (var entry in rebuilt)
+        {
+            header.Write(entry.Hash);
+            header.Write(entry.Offset);
+            header.Write(entry.StoredSize | (uint)entry.Flags << 24);
+            header.Write(entry.Size);
+        }
+
+        long Align(long position) => (position + Alignment - 1) / Alignment * Alignment;
+
+        uint Append(byte[] bytes)
+        {
+            long offset = Align(destination.Position);
+            if (offset + bytes.Length > capacity)
+                throw new NotSupportedException($"Repacked BEC exceeds the {capacity:N0}-byte budget.");
+            destination.Position = offset;
+            destination.Write(bytes);
+            return checked((uint)offset);
+        }
+    }
+
+    /// <summary>
+    /// Copies the archive to <paramref name="destination"/> and appends each replacement after the old
+    /// end, for targets without a size budget (an XISO). Every other payload keeps its offset and bytes,
+    /// and the replaced payloads stay behind unreferenced. Compressed entries stay compressed and raw
+    /// entries stay raw; flags are preserved. Header field 0x0C (largest stored size) is raised if needed,
+    /// as <see cref="Repack"/> does. The result ends on an alignment boundary, as the original does.
+    /// </summary>
+    public void WriteAppended(Stream destination, IReadOnlyDictionary<uint, byte[]> replacements)
+    {
+        if (Alignment == 0) throw new NotSupportedException("The archive has no alignment.");
+        destination.SetLength(0);
+        lock (_stream)
+        {
+            _stream.Position = 0;
+            _stream.CopyTo(destination, 1 << 20);
+        }
+
+        uint maxStored = HeaderUnknown & 0x00FFFFFF;
+        long end = destination.Length;
+        Span<byte> record = stackalloc byte[16];
+        foreach (var (hash, data) in replacements.OrderBy(r => r.Key))
+        {
+            int index = IndexOf(hash);
+            if (index < 0) throw new InvalidDataException($"Entry {hash:x8} is not in the archive.");
+            var entry = _entries[index];
+            byte[] payload = entry.IsCompressed ? Compress(data, CompressionLevel.SmallestSize) : data;
+            uint stored = entry.IsCompressed ? (uint)payload.Length : 0;
+            if (stored > 0x00FFFFFF)
+                throw new NotSupportedException($"Compressed entry {hash:x8} exceeds the 24-bit BEC size field.");
+            long offset = AlignUp(end);
+            if (offset + payload.Length > uint.MaxValue)
+                throw new NotSupportedException("The archive would exceed the 4 GiB reach of its u32 offsets.");
+            destination.Position = offset;
+            destination.Write(payload);
+            end = offset + payload.Length;
+            maxStored = Math.Max(maxStored, stored);
+
+            BinaryPrimitives.WriteUInt32LittleEndian(record, hash);
+            BinaryPrimitives.WriteUInt32LittleEndian(record[4..], (uint)offset);
+            BinaryPrimitives.WriteUInt32LittleEndian(record[8..], stored | (uint)entry.Flags << 24);
+            BinaryPrimitives.WriteUInt32LittleEndian(record[12..], (uint)data.Length);
+            destination.Position = 0x10 + index * 16L;
+            destination.Write(record);
+        }
+        destination.SetLength(AlignUp(end));
+        Span<byte> field = stackalloc byte[4];
+        BinaryPrimitives.WriteUInt32LittleEndian(field, (HeaderUnknown & 0xFF000000) | maxStored);
+        destination.Position = 0x0C;
+        destination.Write(field);
+
+        long AlignUp(long position) => (position + Alignment - 1) / Alignment * Alignment;
+    }
+
+    private int IndexOf(uint hash)
+    {
+        int lo = 0, hi = _entries.Length - 1;
+        while (lo <= hi)
+        {
+            int mid = (lo + hi) >>> 1;
+            uint h = _entries[mid].Hash;
+            if (h == hash) return mid;
+            if (h < hash) lo = mid + 1; else hi = mid - 1;
+        }
+        return -1;
+    }
+
+    private byte[] ReadStored(uint offset, uint size)
+    {
+        var bytes = new byte[size];
+        lock (_stream)
+        {
+            _stream.Position = offset;
+            _stream.ReadExactly(bytes);
+        }
+        return bytes;
+    }
+
+    private static byte[] Compress(byte[] data, CompressionLevel level)
+    {
+        using var output = new MemoryStream();
+        using (var z = new ZLibStream(output, level, leaveOpen: true))
+            z.Write(data);
+        return output.ToArray();
     }
 
     /// <summary>
@@ -137,9 +311,7 @@ public sealed class BecArchive : IDisposable
         uint stored = 0;
         if (entry.IsCompressed)
         {
-            var ms = new MemoryStream();
-            using (var z = new ZLibStream(ms, CompressionLevel.SmallestSize, leaveOpen: true)) z.Write(newData);
-            payload = ms.ToArray();
+            payload = Compress(newData, CompressionLevel.SmallestSize);
             stored = (uint)payload.Length;
             if (stored > 0x00FFFFFF) throw new NotSupportedException("Compressed payload exceeds 16 MiB.");
         }

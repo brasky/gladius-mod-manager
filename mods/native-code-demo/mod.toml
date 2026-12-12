@@ -1,0 +1,5 @@
+id = "native-code-demo"
+name = "Native Code Demo"
+version = "0.1.0"
+game = "4C410008"
+description = "Proof that in-place XBE DATA patching works on the official emulator: renames the pause-menu 'Resume Game' entry (a .rdata string). Installing applies the one-time emulator digest-check bypass automatically. NOTE: the emulator runs a precompiled translation, not the XBE's own machine code, so [[xbe_patch]] can change data/strings/tables but not executable logic (see docs/research/platform-and-formats.md, Tests L-M)."

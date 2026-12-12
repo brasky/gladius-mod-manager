@@ -11,4 +11,22 @@
   <ItemGroup>
     <None Include="..\..\data\known-paths.txt" Link="known-paths.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+
+  <!--
+    After every build, copy gmm to a fixed folder so it can live on PATH:
+    %LOCALAPPDATA%\GladiusModManager\bin (add it to PATH once; see README).
+    Running from a copy also means a running gmm never locks the build output.
+    Opt out with -p:GmmInstallDir= (empty).
+  -->
+  <PropertyGroup>
+    <GmmInstallDir Condition="'$(GmmInstallDir)' == '' and '$(LOCALAPPDATA)' != ''">$(LOCALAPPDATA)\GladiusModManager\bin</GmmInstallDir>
+  </PropertyGroup>
+  <Target Name="CopyGmmToInstallDir" AfterTargets="Build" Condition="'$(GmmInstallDir)' != ''">
+    <ItemGroup>
+      <_GmmOutput Include="$(OutDir)**\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_GmmOutput)" DestinationFiles="@(_GmmOutput->'$(GmmInstallDir)\%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true" ContinueOnError="WarnAndContinue" />
+    <Message Importance="high" Text="gmm -> $(GmmInstallDir)\gmm.exe" />
+  </Target>
 </Project>

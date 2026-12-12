@@ -1,0 +1,9 @@
+# [[xbe_patch]] edits raw bytes of default.xbe in place. The target must be inside a section's
+# data (never the header), so the RSA signature stays valid; gmm refuses header edits.
+#
+# This one overwrites the pause-menu "Resume Game" label (a .rdata string, 12 bytes incl. the
+# null terminator) with "Resume GMM". 'expect' is the original bytes, verified before writing.
+[[xbe_patch]]
+off    = "0x342434"
+expect = "hex:52 65 73 75 6d 65 20 47 61 6d 65 00"   # "Resume Game\0"
+bytes  = "hex:52 65 73 75 6d 65 20 47 4d 4d 00 00"   # "Resume GMM\0\0"

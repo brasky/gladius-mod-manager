@@ -6,6 +6,7 @@ namespace Gladius.Formats.Containers;
 public sealed record XdvdfsEntry(string Path, uint StartSector, uint Size, byte Attributes)
 {
     public bool IsDirectory => (Attributes & 0x10) != 0;
+    internal long RecordOffset { get; init; }
 }
 
 /// <summary>Original-Xbox disc filesystem (XDVDFS / "XISO") reader.</summary>
@@ -17,6 +18,8 @@ public sealed class Xdvdfs
     private readonly IXdvdfsSource _source;
     public uint RootSector { get; }
     public uint RootSize { get; }
+    /// <summary>The volume descriptor's FILETIME (u64 at 0x1C).</summary>
+    public long FileTime { get; }
 
     public Xdvdfs(IXdvdfsSource source)
     {
@@ -27,6 +30,7 @@ public sealed class Xdvdfs
             throw new InvalidDataException("Bad XDVDFS volume descriptor.");
         RootSector = BinaryPrimitives.ReadUInt32LittleEndian(desc.AsSpan(20));
         RootSize = BinaryPrimitives.ReadUInt32LittleEndian(desc.AsSpan(24));
+        FileTime = BinaryPrimitives.ReadInt64LittleEndian(desc.AsSpan(28));
     }
 
     public IXdvdfsSource Source => _source;
@@ -66,7 +70,10 @@ public sealed class Xdvdfs
             byte attr = data[off + 12];
             byte nameLen = data[off + 13];
             string name = Encoding.Latin1.GetString(data, off + 14, nameLen);
-            ordered.Add(new XdvdfsEntry($"{parent}/{name}", start, fsize, attr));
+            ordered.Add(new XdvdfsEntry($"{parent}/{name}", start, fsize, attr)
+            {
+                RecordOffset = (long)sector * SectorSize + off,
+            });
         }
 
         foreach (var e in ordered)

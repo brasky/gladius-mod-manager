@@ -1,0 +1,9 @@
+id      = "skip-intro-movie"
+name    = "Skip Intro Movie"
+version = "0.1.0"
+authors = ["Gladius Mod Manager"]
+description = "Starts a new game without the long opening movie (01S) both campaigns share. The campaign's own movie and cinematic still play."
+
+game = "4C410008"
+gmm  = ">=0.1"
+sync = "cosmetic"

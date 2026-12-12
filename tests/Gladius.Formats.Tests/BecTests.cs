@@ -142,6 +142,80 @@ public class BecArchiveTests
     }
 
     [Fact]
+    public void Appending_replacements_leaves_every_other_payload_in_place()
+    {
+        var shared = new byte[] { 9, 9, 9 };
+        var stock = BuildArchive(("a.txt", [1, 2, 3], false, 2), ("b.txt", new byte[5000], true, 0), ("c.txt", shared, true, 0));
+        // Make c.txt share b.txt's payload, as duplicates do in the shipped archive.
+        using (var original = BecArchive.Open(new MemoryStream(stock)))
+        {
+            original.TryGetEntry("b.txt", out var b);
+            int c = original.Entries.ToList().FindIndex(e => e.Hash == BecHash.Compute("c.txt"));
+            BinaryPrimitives.WriteUInt32LittleEndian(stock.AsSpan(0x10 + c * 16 + 4), b.Offset);
+            BinaryPrimitives.WriteUInt32LittleEndian(stock.AsSpan(0x10 + c * 16 + 8), b.StoredSize);
+            BinaryPrimitives.WriteUInt32LittleEndian(stock.AsSpan(0x10 + c * 16 + 12), b.Size);
+        }
+        using var archive = BecArchive.Open(new MemoryStream(stock));
+        var bigger = new byte[0x3000];
+        new Random(1).NextBytes(bigger);
+        using var output = new MemoryStream();
+        archive.WriteAppended(output, new Dictionary<uint, byte[]>
+        {
+            [BecHash.Compute("b.txt")] = bigger,
+            [BecHash.Compute("a.txt")] = [7],
+        });
+
+        var bytes = output.ToArray();
+        Assert.Equal(0, bytes.Length % archive.Alignment);
+        int payloads = (int)archive.Entries.Min(e => e.Offset);
+        Assert.Equal(stock[payloads..], bytes[payloads..stock.Length]); // old payload bytes are untouched
+        using var rebuilt = BecArchive.Open(new MemoryStream(bytes));
+        Assert.True(rebuilt.TryGetEntry("a.txt", out var a));
+        Assert.Equal(new byte[] { 7 }, rebuilt.Read(a));
+        Assert.Equal(2, a.Flags);
+        Assert.False(a.IsCompressed);
+        Assert.True(rebuilt.TryGetEntry("b.txt", out var b2));
+        Assert.True(b2.IsCompressed);
+        Assert.True(b2.Offset >= stock.Length);
+        Assert.Equal(bigger, rebuilt.Read(b2));
+        Assert.True(rebuilt.TryGetEntry("c.txt", out var c2));
+        archive.TryGetEntry("c.txt", out var c1);
+        Assert.Equal(c1, c2);                                    // the entry that shared b's payload is untouched
+        Assert.Equal(new byte[5000], rebuilt.Read(c2));
+        Assert.Equal(b2.StoredSize, rebuilt.HeaderUnknown & 0x00FFFFFF); // largest stored size, as Repack keeps it
+        Assert.All(rebuilt.Entries, e => Assert.Equal(0u, e.Offset % rebuilt.Alignment));
+    }
+
+    [Fact]
+    public void Appending_rejects_entries_not_in_the_archive()
+    {
+        using var archive = BecArchive.Open(new MemoryStream(BuildArchive(("a.txt", [1], false, 0))));
+        Assert.Throws<InvalidDataException>(() =>
+            archive.WriteAppended(new MemoryStream(), new Dictionary<uint, byte[]> { [BecHash.Compute("zzz")] = [1] }));
+    }
+
+    [Fact]
+    public void Repack_moves_large_entries_and_preserves_other_data()
+    {
+        var stock = BuildArchive(("a.txt", [1, 2, 3], false, 2), ("b.txt", [4], true, 0));
+        using var archive = BecArchive.Open(new MemoryStream(stock));
+        using var output = new MemoryStream();
+        var replacement = new byte[0x1001];
+        var changes = new Dictionary<uint, byte[]> { [BecHash.Compute("a.txt")] = replacement };
+
+        Assert.Throws<NotSupportedException>(() => archive.Repack(output, changes, stock.Length));
+        archive.Repack(output, changes, 0x4000);
+
+        using var rebuilt = BecArchive.Open(output);
+        Assert.True(rebuilt.TryGetEntry("a.txt", out var first));
+        Assert.Equal(2, first.Flags);
+        Assert.Equal(replacement, rebuilt.Read(first));
+        Assert.True(rebuilt.TryGetEntry("b.txt", out var second));
+        Assert.Equal(new byte[] { 4 }, rebuilt.Read(second));
+        Assert.All(rebuilt.Entries, entry => Assert.Equal(0u, entry.Offset % rebuilt.Alignment));
+    }
+
+    [Fact]
     public void Rejects_wrong_magic() =>
         Assert.Throws<InvalidDataException>(() => BecArchive.Open(new MemoryStream(new byte[64])));
 }

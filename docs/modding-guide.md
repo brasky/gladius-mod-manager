@@ -148,6 +148,11 @@ Put the file under `files/` at the **same path it has inside the game**. To find
 files/data/config/gametweaks.tok    replaces    data/config/gametweaks.tok
 ```
 
+For entries with unknown paths, use the exact filename from `gmm bec-extract` under
+`files/_unnamed/`, such as `files/_unnamed/cd3033c7.ptx`. The eight hexadecimal digits
+identify the archive entry. Xbox texture replacements must be native PTX bundles. The installer
+can repack oversized entries within the fixed signed disc capacity.
+
 This is simple, but two mods replacing the same file always conflict. For text files, prefer
 patches.
 
@@ -212,6 +217,23 @@ with = "TOTALPOP:\t500"
 Two mods editing **different** records or fields in the same file combine without conflict. Two mods
 setting the **same** field conflict, and load order decides which wins.
 
+### Level 1b+: text inside compiled scripts
+
+Dialogue, story scenes and battle setups are compiled scripts (`data/script/bin/*.scb`). Their text
+constants (dialogue lines, names, console commands such as `"timespeed=1.0"`) can be replaced, with
+the new text any length:
+
+```toml
+# patches/scenes.toml
+[[script_string]]
+file = "_unnamed/a6bdafa0.scb"                   # or the script's real path, once known
+find = "wmcammaxdist = 15"                       # must be one of the script's constants, exactly
+with = "wmcammaxdist = 15;timespeed = 3.0"       # console commands can be chained with ';'
+```
+
+Every place the script uses `find` then uses `with`. The script's code is otherwise unchanged; see
+`mods/fast-cutscenes` for a complete example.
+
 ### Level 1c: textures
 
 Drop PNGs into `textures/` using the texture's in-game name and the bundle it lives in. `gmm`
@@ -250,7 +272,60 @@ The API exposes the game's data as objects: `Skills`, `Classes`, `Items`, `StatS
 `Encounters`, `EnemySchools`, `Leagues`, `Shops`, `Tweaks`, plus raw file access for anything not
 modelled yet. Changes made by scripts go through the same conflict checking as patch files.
 
+### Level 2b: in-place data patches (`[[xbe_patch]]`) — working now
+
+Edit raw bytes of the game image (`default.xbe`) in place, on the official emulator, with the game's
+signature left intact. This changes **data** — strings, tables, constants, and other bytes the game
+reads at runtime. It does **not** change executable logic: the official emulator runs a precompiled
+ahead-of-time translation of the game's machine code, not the XBE's own code, so edits to code bytes
+have no effect (see `docs/research/platform-and-formats.md`, Tests L–M). Use this for data; use the
+engine's DogScript VM (Level 3-ish, data-driven) for behaviour.
+
+```toml
+# patches/native.toml
+[[xbe_patch]]
+off    = "0x342434"                                  # file offset in default.xbe …
+# va   = "0x183342434"                               # … or an Xbox virtual address instead
+expect = "hex:52 65 73 75 6d 65 20 47 61 6d 65 00"   # original bytes (optional, verified first)
+bytes  = "hex:52 65 73 75 6d 65 20 47 4d 4d 00 00"   # or bytes = "str:Resume GMM"
+```
+
+See `mods/native-code-demo` for a complete example (it renames the pause-menu "Resume Game" entry).
+
+How it stays safe and legitimate:
+
+* **The header is off-limits.** The XBE header holds the RSA signature and each section's SHA-1
+  digest. A patch may only touch bytes *inside a section's data*; `gmm` refuses any edit that
+  reaches into the header, so the signature keeps matching and the game still boots.
+* **The emulator is patched once, automatically.** The emulator verifies each section's digest
+  against the (signed) header, which a byte edit would fail. `gmm install` applies a one-time,
+  reversible patch to the emulator that skips that per-section check (`gmm emu-patch` / `gmm
+  emu-unpatch` do it by hand; `gmm restore` undoes it). It's located by a byte signature, so it
+  survives the emulator module moving, and re-applied on every install in case an Xbox-app update
+  or "Repair" reverted it.
+* **Conflicts are detected.** Two mods patching the same byte are reported like any other conflict.
+
+**Caveat — data only, in place.** Two hard limits, both inherent to the official emulator (see the
+research notes, Tests L–M):
+* **No executable-code changes.** The emulator executes a Microsoft-precompiled translation of the
+  game (`xefu_a66ef748_*.dll`, a ~52 MB call-threaded image), not the XBE's machine code. Editing
+  code bytes in the XBE is inert — proven by overwriting the entry point with `HLT` and still booting
+  normally. Native code can only be changed by patching that translated image directly, which is a
+  baked op-selector/handler-call stream and needs dedicated reverse-engineering (not supported here).
+* **No header changes.** Changing any header byte changes the XBE's identity, so the emulator looks
+  for a differently-named precompiled image that doesn't exist and fails to boot. That rules out
+  adding, growing, relocating or re-mapping sections, and adding imports.
+
+So `[[xbe_patch]]` is for editing existing data bytes. For behaviour changes, use DogScript and the
+data/script/texture surfaces.
+
 ### Level 3: code mods, the in-game API and events
+
+> **Status: aspirational design, not implemented.** Native code injection is not feasible on the
+> official emulator (it runs a precompiled translation, not the XBE's code — see Level 2b and the
+> research notes). The realistic path to the behaviour described here is the engine's own **DogScript
+> VM** (a data-driven bytecode the game already interprets), not injected C. Treat this section as a
+> target design for a DogScript-backed API, not a current capability.
 
 Code mods are written in C and run inside the game. GMM provides:
 

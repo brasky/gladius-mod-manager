@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.RegularExpressions;
+using Gladius.Formats.Scripts;
 using Tomlyn;
 using Tomlyn.Model;
 
@@ -15,6 +16,18 @@ public sealed record ReplacePatch(string File, string Find, string With, string 
 /// <summary><c>[[set]]</c>: change the value of a <c>KEY: value</c> line; the key must occur exactly once.</summary>
 public sealed record SetPatch(string File, string Key, string Value, string Source) : Patch(File, Source);
 
+/// <summary><c>[[script_string]]</c>: in a compiled script (<c>.scb</c>), make every instruction that
+/// uses the string constant <c>find</c> use <c>with</c> instead (dialogue, console commands, names).
+/// <c>find</c> must be one of the script's string constants, exactly.</summary>
+public sealed record ScriptStringPatch(string File, string Find, string With, string Source) : Patch(File, Source);
+
+/// <summary><c>[[xbe_patch]]</c>: overwrite raw bytes of the game executable (<c>default.xbe</c>), by
+/// file offset (<c>off</c>) or Xbox virtual address (<c>va</c>). Native code/data edit. The target must
+/// be inside a section's data, never the header (which holds the RSA signature), so the signature stays
+/// valid; the install applies these only when the emulator digest check is bypassed. <c>expect</c>, if
+/// given, is the original bytes and is verified before writing.</summary>
+public sealed record XbePatch(long? FileOffset, uint? VirtualAddress, byte[] Bytes, byte[]? Expect, string Source);
+
 /// <summary>A mod folder: <c>mod.toml</c>, optional <c>files/</c> and <c>patches/*.toml</c>
 /// (see docs/modding-guide.md). Other parts of the format are not supported yet.</summary>
 public sealed class Mod
@@ -24,6 +37,8 @@ public sealed class Mod
     /// <summary>Archive path → file on disk, from <c>files/</c>.</summary>
     public required IReadOnlyDictionary<string, string> Files { get; init; }
     public required IReadOnlyList<Patch> Patches { get; init; }
+    /// <summary><c>[[xbe_patch]]</c> edits to the game executable.</summary>
+    public IReadOnlyList<XbePatch> XbePatches { get; init; } = [];
 
     public static Mod Load(string directory)
     {
@@ -46,12 +61,16 @@ public sealed class Mod
                 files[Path.GetRelativePath(filesDir, f).Replace('\\', '/')] = f;
 
         var patches = new List<Patch>();
+        var xbePatches = new List<XbePatch>();
         var patchDir = Path.Combine(directory, "patches");
         if (System.IO.Directory.Exists(patchDir))
             foreach (var p in System.IO.Directory.EnumerateFiles(patchDir, "*.toml").Order(StringComparer.Ordinal))
+            {
                 patches.AddRange(LoadPatches(p));
+                xbePatches.AddRange(LoadXbePatches(p));
+            }
 
-        return new Mod { Directory = directory, Manifest = manifest, Files = files, Patches = patches };
+        return new Mod { Directory = directory, Manifest = manifest, Files = files, Patches = patches, XbePatches = xbePatches };
     }
 
     private static IEnumerable<Patch> LoadPatches(string path)
@@ -59,7 +78,7 @@ public sealed class Mod
         var t = Parse(path);
         foreach (var key in t.Keys)
         {
-            if (key is not ("replace" or "set"))
+            if (key is not ("replace" or "set" or "script_string" or "xbe_patch"))
                 throw new NotSupportedException($"{path}: [[{key}]] patches are not supported yet.");
         }
         if (t.TryGetValue("replace", out var r))
@@ -68,6 +87,51 @@ public sealed class Mod
         if (t.TryGetValue("set", out var s))
             foreach (var p in (TomlTableArray)s)
                 yield return new SetPatch(Str(p, "file", path), Str(p, "key", path), Str(p, "value", path), path);
+        if (t.TryGetValue("script_string", out var ss))
+            foreach (var p in (TomlTableArray)ss)
+                yield return new ScriptStringPatch(Str(p, "file", path), Str(p, "find", path), Str(p, "with", path), path);
+    }
+
+    private static IEnumerable<XbePatch> LoadXbePatches(string path)
+    {
+        var t = Parse(path);
+        if (!t.TryGetValue("xbe_patch", out var x)) yield break;
+        foreach (var p in (TomlTableArray)x)
+        {
+            bool hasOff = p.TryGetValue("off", out var offV);
+            bool hasVa = p.TryGetValue("va", out var vaV);
+            if (hasOff == hasVa) throw new InvalidDataException($"{path}: each [[xbe_patch]] needs exactly one of 'off' or 'va'.");
+            long? off = hasOff ? ParseNumber(offV, "off", path) : null;
+            uint? va = hasVa ? (uint)ParseNumber(vaV, "va", path) : null;
+            byte[] bytes = ParseBytes(Str(p, "bytes", path), "bytes", path);
+            byte[]? expect = p.TryGetValue("expect", out var e) && e is string es ? ParseBytes(es, "expect", path) : null;
+            if (expect != null && expect.Length != bytes.Length)
+                throw new InvalidDataException($"{path}: [[xbe_patch]] 'expect' ({expect.Length}) and 'bytes' ({bytes.Length}) must be the same length.");
+            yield return new XbePatch(off, va, bytes, expect, path);
+        }
+    }
+
+    private static long ParseNumber(object? v, string key, string path)
+    {
+        string s = v as string ?? throw new InvalidDataException($"{path}: '{key}' must be a string like \"0x1234\".");
+        s = s.Trim();
+        var style = s.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ? System.Globalization.NumberStyles.HexNumber : System.Globalization.NumberStyles.Integer;
+        if (style == System.Globalization.NumberStyles.HexNumber) s = s[2..];
+        if (!long.TryParse(s, style, System.Globalization.CultureInfo.InvariantCulture, out long n))
+            throw new InvalidDataException($"{path}: '{key}' is not a number: \"{v}\".");
+        return n;
+    }
+
+    /// <summary>Parses <c>hex:&lt;bytes&gt;</c> (spaces allowed) or <c>str:&lt;text&gt;</c> (Latin-1).</summary>
+    public static byte[] ParseBytes(string value, string key, string path)
+    {
+        if (value.StartsWith("str:", StringComparison.Ordinal)) return Encoding.Latin1.GetBytes(value[4..]);
+        if (value.StartsWith("hex:", StringComparison.Ordinal))
+        {
+            try { return Convert.FromHexString(value[4..].Replace(" ", "").Replace("\t", "")); }
+            catch (FormatException) { throw new InvalidDataException($"{path}: '{key}' has invalid hex."); }
+        }
+        throw new InvalidDataException($"{path}: '{key}' must start with 'hex:' or 'str:'.");
     }
 
     private static TomlTable Parse(string path)
@@ -87,25 +151,87 @@ public static class ModBuilder
     private static readonly Encoding Text = Encoding.Latin1;
 
     /// <summary>Applies mods in order to the original files and returns the archive files that changed.</summary>
+    /// <remarks>Later mods win. Each mod's patches apply to the result of the mods before it, so mods
+    /// that change different parts of a file combine. When a later mod overrides an earlier mod's change
+    /// (a whole-file replacement, or a <c>[[set]]</c> of the same key), a message is added to
+    /// <paramref name="conflicts"/>. A <c>[[replace]]</c> whose text an earlier mod already changed
+    /// fails with an error, because it no longer finds its text.</remarks>
     /// <param name="readOriginal">Returns an archive file's original contents, or null when it does not exist.</param>
-    public static Dictionary<string, byte[]> Apply(IEnumerable<Mod> mods, Func<string, byte[]?> readOriginal)
+    /// <param name="conflicts">Receives one message per override between different mods.</param>
+    public static Dictionary<string, byte[]> Apply(IEnumerable<Mod> mods, Func<string, byte[]?> readOriginal,
+                                                   ICollection<string>? conflicts = null)
     {
         var result = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        var touchedBy = new Dictionary<string, List<string>>(StringComparer.Ordinal); // file -> mod ids, in order
+        var keySetBy = new Dictionary<(string File, string Key), string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         byte[] Current(string file) =>
             result.TryGetValue(file, out var b) ? b
                 : readOriginal(file) ?? throw new InvalidDataException($"'{file}' is not in the game archive.");
+        void Touch(string file, string id)
+        {
+            if (!touchedBy.TryGetValue(file, out var ids)) touchedBy[file] = ids = [];
+            if (!ids.Contains(id)) ids.Add(id);
+        }
 
         foreach (var mod in mods)
         {
-            foreach (var (file, disk) in mod.Files)
+            string id = mod.Manifest.Id;
+            if (!seen.Add(id)) throw new InvalidDataException($"Mod '{id}' is in the list twice.");
+            foreach (var (rawFile, disk) in mod.Files)
             {
+                string file = NormalizePath(rawFile);
                 _ = Current(file); // must replace an existing file for now
+                if (touchedBy.TryGetValue(file, out var earlier) && earlier.Any(e => e != id))
+                {
+                    conflicts?.Add($"{file}: {id} replaces the whole file, discarding changes from " +
+                                   string.Join(", ", earlier.Where(e => e != id)) + ".");
+                    earlier.Clear();
+                }
+                foreach (var k in keySetBy.Keys.Where(k => k.File == file).ToList()) keySetBy.Remove(k);
                 result[file] = File.ReadAllBytes(disk);
+                Touch(file, id);
             }
             foreach (var patch in mod.Patches)
-                result[patch.File] = Text.GetBytes(ApplyPatch(patch, Text.GetString(Current(patch.File))));
+            {
+                string file = NormalizePath(patch.File);
+                if (patch is SetPatch s)
+                {
+                    var key = (file, s.Key.ToUpperInvariant());
+                    if (keySetBy.TryGetValue(key, out var previous) && previous != id)
+                        conflicts?.Add($"{file}: {id} sets {s.Key}, overriding {previous}.");
+                    keySetBy[key] = id;
+                }
+                result[file] = patch is ScriptStringPatch sp
+                    ? ApplyScriptString(sp, Current(file))
+                    : Text.GetBytes(ApplyPatch(patch, Text.GetString(Current(file))));
+                Touch(file, id);
+            }
         }
         return result;
+    }
+
+    /// <summary>Archive path in the form the engine hashes: ASCII letters lowercased, '\' and runs of
+    /// separators turned into a single '/', no leading separator.</summary>
+    public static string NormalizePath(string path)
+    {
+        var sb = new StringBuilder(path.Length);
+        foreach (char ch in path.Trim())
+        {
+            if (ch is '/' or '\\')
+            {
+                if (sb.Length > 0 && sb[^1] != '/') sb.Append('/');
+                continue;
+            }
+            sb.Append(ch is >= 'A' and <= 'Z' ? (char)(ch + 0x20) : ch);
+        }
+        return sb.ToString();
+    }
+
+    public static byte[] ApplyScriptString(ScriptStringPatch patch, byte[] script)
+    {
+        try { return DogScript.ReplaceStringConstant(script, patch.Find, patch.With, out _); }
+        catch (InvalidDataException ex) { throw new InvalidDataException($"{patch.Source}: {patch.File}: {ex.Message}", ex); }
     }
 
     public static string ApplyPatch(Patch patch, string text)

@@ -1,0 +1,227 @@
+# World-map story scenes are compiled scripts. Each one runs the console command
+# "wmcammaxdist = 15" (or 10) when it starts and "wmcammaxdist = 25" when it ends. The console runs
+# several commands separated by ";" (the game's own debug bindings do this), so these patches add a
+# game-speed change to both: 3x while the scene plays, back to normal when it ends.
+# The scripts' archive names aren't known yet, so they're addressed by hash.
+# Change "3.0" below to pick another speed.
+
+[[script_string]]
+file = "_unnamed/04b3cbee.scb"
+find = "wmcammaxdist = 15"
+with = "wmcammaxdist = 15;timespeed = 3.0"
+
+[[script_string]]
+file = "_unnamed/04b3cbee.scb"
+find = "wmcammaxdist = 25"
+with = "wmcammaxdist = 25;timespeed = 1.0"
+
+[[script_string]]
+file = "_unnamed/06c480c5.scb"
+find = "wmcammaxdist = 15"
+with = "wmcammaxdist = 15;timespeed = 3.0"
+
+[[script_string]]
+file = "_unnamed/06c480c5.scb"
+find = "wmcammaxdist = 25"
+with = "wmcammaxdist = 25;timespeed = 1.0"
+
+[[script_string]]
+file = "_unnamed/28e5cc29.scb"
+find = "wmcammaxdist = 15"
+with = "wmcammaxdist = 15;timespeed = 3.0"
+
+[[script_string]]
+file = "_unnamed/28e5cc29.scb"
+find = "wmcammaxdist = 25"
+with = "wmcammaxdist = 25;timespeed = 1.0"
+
+[[script_string]]
+file = "_unnamed/4e248ea1.scb"
+find = "wmcammaxdist = 15"
+with = "wmcammaxdist = 15;timespeed = 3.0"
+
+[[script_string]]
+file = "_unnamed/4e248ea1.scb"
+find = "wmcammaxdist = 25"
+with = "wmcammaxdist = 25;timespeed = 1.0"
+
+[[script_string]]
+file = "_unnamed/51edd8d0.scb"
+find = "wmcammaxdist = 15"
+with = "wmcammaxdist = 15;timespeed = 3.0"
+
+[[script_string]]
+file = "_unnamed/51edd8d0.scb"
+find = "wmcammaxdist = 25"
+with = "wmcammaxdist = 25;timespeed = 1.0"
+
+[[script_string]]
+file = "_unnamed/590eb3d2.scb"
+find = "wmcammaxdist = 15"
+with = "wmcammaxdist = 15;timespeed = 3.0"
+
+[[script_string]]
+file = "_unnamed/590eb3d2.scb"
+find = "wmcammaxdist = 25"
+with = "wmcammaxdist = 25;timespeed = 1.0"
+
+[[script_string]]
+file = "_unnamed/5bffb5a3.scb"
+find = "wmcammaxdist = 15"
+with = "wmcammaxdist = 15;timespeed = 3.0"
+
+[[script_string]]
+file = "_unnamed/5bffb5a3.scb"
+find = "wmcammaxdist = 25"
+with = "wmcammaxdist = 25;timespeed = 1.0"
+
+[[script_string]]
+file = "_unnamed/6005c24d.scb"
+find = "wmcammaxdist = 15"
+with = "wmcammaxdist = 15;timespeed = 3.0"
+
+[[script_string]]
+file = "_unnamed/6005c24d.scb"
+find = "wmcammaxdist = 25"
+with = "wmcammaxdist = 25;timespeed = 1.0"
+
+[[script_string]]
+file = "_unnamed/8aeba867.scb"
+find = "wmcammaxdist = 15"
+with = "wmcammaxdist = 15;timespeed = 3.0"
+
+[[script_string]]
+file = "_unnamed/8aeba867.scb"
+find = "wmcammaxdist = 25"
+with = "wmcammaxdist = 25;timespeed = 1.0"
+
+[[script_string]]
+file = "_unnamed/9522fe16.scb"
+find = "wmcammaxdist = 15"
+with = "wmcammaxdist = 15;timespeed = 3.0"
+
+[[script_string]]
+file = "_unnamed/9522fe16.scb"
+find = "wmcammaxdist = 25"
+with = "wmcammaxdist = 25;timespeed = 1.0"
+
+[[script_string]]
+file = "_unnamed/a4cae48b.scb"
+find = "wmcammaxdist = 15"
+with = "wmcammaxdist = 15;timespeed = 3.0"
+
+[[script_string]]
+file = "_unnamed/a4cae48b.scb"
+find = "wmcammaxdist = 25"
+with = "wmcammaxdist = 25;timespeed = 1.0"
+
+[[script_string]]
+file = "_unnamed/a6bdafa0.scb"
+find = "wmcammaxdist = 15"
+with = "wmcammaxdist = 15;timespeed = 3.0"
+
+[[script_string]]
+file = "_unnamed/a6bdafa0.scb"
+find = "wmcammaxdist = 25"
+with = "wmcammaxdist = 25;timespeed = 1.0"
+
+[[script_string]]
+file = "_unnamed/bb03b2fa.scb"
+find = "wmcammaxdist = 15"
+with = "wmcammaxdist = 15;timespeed = 3.0"
+
+[[script_string]]
+file = "_unnamed/bb03b2fa.scb"
+find = "wmcammaxdist = 25"
+with = "wmcammaxdist = 25;timespeed = 1.0"
+
+[[script_string]]
+file = "_unnamed/bbd4d690.scb"
+find = "wmcammaxdist = 10"
+with = "wmcammaxdist = 10;timespeed = 3.0"
+
+[[script_string]]
+file = "_unnamed/bbd4d690.scb"
+find = "wmcammaxdist = 25"
+with = "wmcammaxdist = 25;timespeed = 1.0"
+
+[[script_string]]
+file = "_unnamed/cab9e431.scb"
+find = "wmcammaxdist = 15"
+with = "wmcammaxdist = 15;timespeed = 3.0"
+
+[[script_string]]
+file = "_unnamed/cab9e431.scb"
+find = "wmcammaxdist = 25"
+with = "wmcammaxdist = 25;timespeed = 1.0"
+
+[[script_string]]
+file = "_unnamed/d707f96b.scb"
+find = "wmcammaxdist = 10"
+with = "wmcammaxdist = 10;timespeed = 3.0"
+
+[[script_string]]
+file = "_unnamed/d707f96b.scb"
+find = "wmcammaxdist = 25"
+with = "wmcammaxdist = 25;timespeed = 1.0"
+
+[[script_string]]
+file = "_unnamed/dd159418.scb"
+find = "wmcammaxdist = 15"
+with = "wmcammaxdist = 15;timespeed = 3.0"
+
+[[script_string]]
+file = "_unnamed/dd159418.scb"
+find = "wmcammaxdist = 25"
+with = "wmcammaxdist = 25;timespeed = 1.0"
+
+[[script_string]]
+file = "_unnamed/df62df33.scb"
+find = "wmcammaxdist = 15"
+with = "wmcammaxdist = 15;timespeed = 3.0"
+
+[[script_string]]
+file = "_unnamed/df62df33.scb"
+find = "wmcammaxdist = 25"
+with = "wmcammaxdist = 25;timespeed = 1.0"
+
+[[script_string]]
+file = "_unnamed/e6efe3f6.scb"
+find = "wmcammaxdist = 10"
+with = "wmcammaxdist = 10;timespeed = 3.0"
+
+[[script_string]]
+file = "_unnamed/e6efe3f6.scb"
+find = "wmcammaxdist = 25"
+with = "wmcammaxdist = 25;timespeed = 1.0"
+
+[[script_string]]
+file = "_unnamed/ecfd8e85.scb"
+find = "wmcammaxdist = 15"
+with = "wmcammaxdist = 15;timespeed = 3.0"
+
+[[script_string]]
+file = "_unnamed/ecfd8e85.scb"
+find = "wmcammaxdist = 25"
+with = "wmcammaxdist = 25;timespeed = 1.0"
+
+[[script_string]]
+file = "_unnamed/ee8ac5ae.scb"
+find = "wmcammaxdist = 15"
+with = "wmcammaxdist = 15;timespeed = 3.0"
+
+[[script_string]]
+file = "_unnamed/ee8ac5ae.scb"
+find = "wmcammaxdist = 25"
+with = "wmcammaxdist = 25;timespeed = 1.0"
+
+[[script_string]]
+file = "_unnamed/fb51feac.scb"
+find = "wmcammaxdist = 15"
+with = "wmcammaxdist = 15;timespeed = 3.0"
+
+[[script_string]]
+file = "_unnamed/fb51feac.scb"
+find = "wmcammaxdist = 25"
+with = "wmcammaxdist = 25;timespeed = 1.0"
+
