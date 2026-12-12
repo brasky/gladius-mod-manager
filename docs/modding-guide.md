@@ -307,11 +307,10 @@ How it stays safe and legitimate:
 
 **Caveat — data only, in place.** Two hard limits, both inherent to the official emulator (see the
 research notes, Tests L–M):
-* **No executable-code changes.** The emulator executes a Microsoft-precompiled translation of the
-  game (`xefu_a66ef748_*.dll`, a ~52 MB call-threaded image), not the XBE's machine code. Editing
-  code bytes in the XBE is inert — proven by overwriting the entry point with `HLT` and still booting
-  normally. Native code can only be changed by patching that translated image directly, which is a
-  baked op-selector/handler-call stream and needs dedicated reverse-engineering (not supported here).
+* **XBE code edits are inert.** The emulator executes a Microsoft-precompiled translation of the game
+  (`xefu_a66ef748_*.dll`, ~52 MB), not the XBE's machine code. Editing code bytes in the XBE does
+  nothing — proven by overwriting the entry point with `HLT` and still booting normally. Native code
+  changes are made by patching that **translated image** instead (see "Level 2c" below).
 * **No header changes.** Changing any header byte changes the XBE's identity, so the emulator looks
   for a differently-named precompiled image that doesn't exist and fails to boot. That rules out
   adding, growing, relocating or re-mapping sections, and adding imports.
@@ -319,13 +318,43 @@ research notes, Tests L–M):
 So `[[xbe_patch]]` is for editing existing data bytes. For behaviour changes, use DogScript and the
 data/script/texture surfaces.
 
+### Level 2c: native code patches (translated image) — proven, experimental
+
+The emulator runs a Microsoft-precompiled **translation** of the game's code
+(`xefu_a66ef748_*.dll`, ~52 MB), and that DLL is patchable with no integrity check — so editing it
+*does* change game behaviour. This was proven by locating the per-frame timing wait loop and patching
+its back-edge branch: `nop`-ing it removed the frame cap; turning it into an infinite jump froze the
+game (then reverted cleanly).
+
+How it works, for anyone extending this:
+
+* The translation is **directly recompiled** x86-64, not interpreted. Register model: `r15` = guest
+  memory base, `r14` = guest ESP, `r12` = a CPU-state struct (`[r12-0x3c]` is the pending-interrupt
+  flag), and the guest's 32-bit GPRs live in host registers; a guest memory operand is `[reg + r15]`.
+* Each guest basic block is: an **entry hook** `mov r8d,<guestPC>; mov r9d,<flags>; call [helper]`,
+  then the **directly-translated instructions**, then a **chaining epilogue** that checks the
+  interrupt flag and sets the next guest PC in `[rsp+0x20]`.
+* To find the host code for a guest address, search the image for its prologue marker
+  `41 B8 <little-endian guest VA> 41 B9` (~91,700 blocks). From there you read and patch the
+  recompiled host instructions for that routine.
+
+Caveats and why this isn't a one-click feature yet:
+
+* **Per-change reverse-engineering.** You must read the recompiled host code for the target routine
+  and craft the host-byte edit by hand. There's no guest-intent→host-patch compiler.
+* **Version-specific.** The image name encodes the title version (`xefu_a66ef748_4d8f9694_…`); an
+  Xbox-app update or "Repair" can replace it. A packaged mod must locate blocks by marker, verify the
+  expected host bytes before writing, back up, and re-apply after updates (like the digest bypass).
+* **No `gmm` mod type for this yet** — it's done by hand with the research tools in
+  `research/emulator-tools/`. A `[[xefu_patch]]` type (locate-by-marker + verified host-byte edit,
+  reversible, auto-reapplied) is the natural next step.
+
 ### Level 3: code mods, the in-game API and events
 
-> **Status: aspirational design, not implemented.** Native code injection is not feasible on the
-> official emulator (it runs a precompiled translation, not the XBE's code — see Level 2b and the
-> research notes). The realistic path to the behaviour described here is the engine's own **DogScript
-> VM** (a data-driven bytecode the game already interprets), not injected C. Treat this section as a
-> target design for a DogScript-backed API, not a current capability.
+> **Status: aspirational design, not implemented.** This C-based in-game API does not exist yet. Two
+> realistic foundations for it: the engine's own **DogScript VM** (a data-driven bytecode the game
+> already interprets), and **translated-image patches** (Level 2c, proven) for native behaviour the
+> VM can't reach. Treat this section as a target design, not a current capability.
 
 Code mods are written in C and run inside the game. GMM provides:
 

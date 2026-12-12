@@ -367,6 +367,32 @@ expansion TBD), `$$` → archive/disc root.
      not native code. The full signature-verify RE and the automated live-debug harness are retained
      as research; all experiments were reverted and the clean install verified booting (sustained).
 
+   * **Test N (2026-12-11): native code changes DO work — by patching the translated image.** Follow-up
+     to Tests L–M: although the XBE's code is never executed, the AOT translation that *is* executed
+     (`xefu_a66ef748_*.dll`) is a patchable, integrity-unchecked DLL, and editing it changes behaviour.
+     Confirmed end-to-end: a runtime RIP sampler found the hottest game-code loop at RVA `0x1438234`
+     (the per-frame timing/vsync busy-wait — guest ~`0x2ac184`, `cmp eax,edi; jb loop` polling a timer
+     at guest `[edx]`). Patching its back-edge `jb`(72)→`nop nop` removed the frame cap (game ran, no
+     crash); patching it `jb`→`jmp`(EB) made the wait infinite and the game **froze** (user-confirmed:
+     cursor dead, menu unresponsive) — then reverted cleanly to a normal boot. So:
+       - XBE code edit (HLT at entry) → inert.
+       - `xefu_a66ef748` code edit → takes effect (run / freeze as patched).
+     TRANSLATION FORMAT (how to patch): blocks are DIRECTLY recompiled (not interpreted). Register
+     model: `r15` = guest memory base, `r14` = guest ESP (`lea r14d,[r14±N]` = push/pop), `r12` = a
+     CPU-state struct (`[r12-0x3c]` = pending-interrupt flag), and guest GPRs live in host regs
+     (e.g. guest `eax` in `eax`, with the 64-bit reg used to form `[reg+r15]` guest-memory operands).
+     Each block = an entry hook `mov r8d,<guestPC>; mov r9d,<flags>; call qword[rip+<helper>]`, then the
+     directly-translated guest instructions (e.g. `lea r8d,[rbp-D]; inc dword[r15+r8]` = guest
+     `inc dword[mem]`), then a chaining epilogue that checks the interrupt flag and sets the next guest
+     PC (`mov [rsp+0x20],<next PC>`). LOCATING code: every guest address is embedded as an immediate in
+     its block prologue, so a guest VA → host site mapping is just a search for `41 B8 <VA> 41 B9`
+     (~91.7k blocks in this image). CAVEATS for a tool: the game-code image is per-title-version named
+     (`xefu_a66ef748_4d8f9694_...`), so an Xbox-app update can change it; patches must be located by
+     marker + verified against expected host bytes, and re-applied after updates (like the digest
+     bypass). Crafting a patch still requires reading the recompiled host code for the target guest
+     routine — doable per-change, not a one-click feature. All experiments reverted; install verified
+     booting (sustained).
+
    * **Reproducing the translated-image fault (Test L), step by step.** The point of this procedure is
      to demonstrate the identity-keyed AOT lookup: change one byte of the signed header, and the
      emulator looks for a translated image that does not exist and stops. It is fully reversible and
