@@ -120,9 +120,45 @@ public sealed class ModListTests : IDisposable
     }
 
     [Fact]
+    public void Arrange_reorders_only_the_listed_mods()
+    {
+        var p = new ModProfile();
+        foreach (var id in new[] { "a", "b", "c", "d" }) p.Add(id, MakeMod(id));
+        p.Arrange(["d", "b", "a"]);                    // slots of a, b, d get d, b, a
+        Assert.Equal(["d", "b", "c", "a"], p.Mods.Select(m => m.Id));
+        p.Arrange(["A", "C", "B", "D"]);
+        Assert.Equal(["a", "c", "b", "d"], p.Mods.Select(m => m.Id));
+        Assert.Throws<InvalidOperationException>(() => p.Arrange(["a", "a"]));
+        Assert.Throws<InvalidOperationException>(() => p.Arrange(["a", "missing"]));
+    }
+
+    [Fact]
     public void Missing_profile_loads_empty()
     {
         Assert.Empty(ModProfile.Load(Path.Combine(_root, "nope.json")).Mods);
+    }
+
+    [Fact]
+    public void Fingerprint_ignores_repo_files_but_tracks_nested_replacements()
+    {
+        var dir = MakeMod("a", "");
+        string original = InstallRecord.Fingerprint(dir);
+        Assert.True(InstallRecord.Describe(Mod.Load(dir)).BuildInputsOnly);
+        string legacy = InstallRecord.Fingerprint(dir, buildInputsOnly: false);
+        File.WriteAllText(Path.Combine(dir, "README.md"), "instructions");
+        Directory.CreateDirectory(Path.Combine(dir, ".git"));
+        File.WriteAllText(Path.Combine(dir, ".git", "HEAD"), "branch");
+        Assert.Equal(original, InstallRecord.Fingerprint(dir));
+        Assert.NotEqual(legacy, InstallRecord.Fingerprint(dir, buildInputsOnly: false));
+        string folder = Directory.CreateDirectory(Path.Combine(dir, "files", "data")).FullName;
+        string file = Path.Combine(folder, "test.bin");
+        File.WriteAllBytes(file, [1]);
+        string added = InstallRecord.Fingerprint(dir);
+        Assert.NotEqual(original, added);
+        File.WriteAllBytes(file, [2]);
+        Assert.NotEqual(added, InstallRecord.Fingerprint(dir));
+        File.Delete(file);
+        Assert.Equal(original, InstallRecord.Fingerprint(dir));
     }
 
     [Fact]
@@ -140,5 +176,89 @@ public sealed class ModListTests : IDisposable
         InstallRecord.Delete(_root);
         Assert.Null(InstallRecord.Load(_root));
         InstallRecord.Delete(Path.Combine(_root, "does-not-exist"));
+    }
+
+    [Fact]
+    public void Profile_choices_change_the_patch_and_install_record_without_editing_the_mod()
+    {
+        string dir = MakeMod("speed", """
+            [[set]]
+            file = "data/config/gametweaks.tok"
+            key = "MOVEORDERLIMIT"
+            value = "${limit}"
+            """);
+        File.AppendAllText(Path.Combine(dir, "mod.toml"), """
+            [settings.limit]
+            label = "Move limit"
+            choices = ["12", "15"]
+            default = "12"
+            """);
+        var profile = new ModProfile();
+        profile.Add("speed", dir);
+        var original = InstallRecord.Describe(Mod.Load(dir));
+        Assert.Throws<InvalidDataException>(() => profile.Configure("speed", "limit", "99"));
+        Assert.Throws<InvalidDataException>(() => profile.Configure("speed", "missing", "12"));
+        Assert.Null(profile.Get("speed").Settings);
+        profile.Configure("speed", "limit", "15");
+        string path = Path.Combine(_root, "profile.json");
+        profile.Save(path);
+        var saved = ModProfile.Load(path);
+        var mod = saved.Get("speed").Resolve();
+        var output = ModBuilder.Apply([mod], ReadGame, []);
+        Assert.Contains("MOVEORDERLIMIT: 15", Text(output, "data/config/gametweaks.tok"));
+        Assert.NotEqual(original.Fingerprint, InstallRecord.Describe(mod).Fingerprint);
+        Assert.Equal(original, InstallRecord.Describe(Mod.Load(dir)));
+        var record = new InstallRecord(DateTime.UtcNow, [InstallRecord.Describe(mod)], [])
+        {
+            Choices = new() { ["speed"] = new() { ["limit"] = "15" } }
+        };
+        record.Save(_root);
+        saved.ResetSettings("speed");
+        Assert.Equal(original, InstallRecord.Describe(saved.Get("speed").Resolve()));
+        var installed = saved.ForInstalled(InstallRecord.Load(_root));
+        Assert.Equal("15", installed.Get("speed").Resolve().Settings.Single().Value);
+        var removed = installed.ForInstalled(InstallRecord.Vanilla());
+        Assert.Empty(removed.Mods);
+        removed.Include(dir);
+        Assert.Null(removed.Get("speed").Settings);
+    }
+
+    [Fact]
+    public void Player_actions_use_installed_order_and_drop_uninstalled_mods()
+    {
+        var a = MakeMod("a");
+        var b = MakeMod("b");
+        var pending = MakeMod("pending");
+        var profile = new ModProfile();
+        profile.Add("pending", pending);
+        profile.Add("a", a);
+        profile.SetEnabled("a", false);
+        var record = new InstallRecord(DateTime.UtcNow,
+            [InstallRecord.Describe(Mod.Load(b)), InstallRecord.Describe(Mod.Load(a))], []);
+        record.Save(_root);
+        var library = profile.ForInstalled(InstallRecord.Load(_root));
+        Assert.Equal(["b", "a"], library.Enabled.Select(m => m.Id));
+        Assert.Equal(-1, library.IndexOf("pending"));
+        Assert.Equal(2, library.Mods.Count);
+        library.Remove("b");
+        library.Include(b);
+        Assert.Equal(["a", "b"], library.Enabled.Select(m => m.Id));
+        Assert.Empty(library.ForInstalled(InstallRecord.Vanilla()).Mods);
+        Assert.Empty(library.ForInstalled(null).Mods);
+        Assert.True(profile.Get("pending").Enabled);
+    }
+
+    [Fact]
+    public void Catalog_reports_bad_mods_and_ignores_unrelated_folders()
+    {
+        string good = MakeMod("valid");
+        MakeMod("broken", "[[unknown]]");
+        Directory.CreateDirectory(Path.Combine(_root, "other"));
+        var found = CatalogItem.Browse(_root).ToList();
+        Assert.Equal(2, found.Count);
+        Assert.NotNull(found[0].Error);
+        Assert.Equal("valid", found[1].Mod?.Manifest.Id);
+        Assert.Single(CatalogItem.Browse(good));
+        Assert.Throws<InvalidDataException>(() => new ProfileEntry("different", good, true).Resolve());
     }
 }

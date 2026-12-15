@@ -1,35 +1,31 @@
 # Research notes: platform, containers and formats
 
-Status as of 2026-12-10. Everything here was derived from the Xbox PC backward-compatibility
-release installed at `C:\XboxGames\Gladius`. "Verified" means reproduced by code in this repo
-against the real files; "inferred" means a reasoned guess that still needs proof.
+These notes describe the Windows release. Example paths assume a game folder of
+`C:\Games\Gladius`. Verified findings were reproduced against the game files.
 
 ## 1. Runtime stack
 
 ```
-GameLaunchHelper.exe            appx entry point (Xbox app; "gameflt" launcher)
+GameLaunchHelper.exe            appx entry point (game launcher)
  └─ EmuMenu\EmuMenu.exe         .NET 8 / WinUI 3 launcher: Settings.ini, display, 4 controller slots,
                                 keyboard mappings, debug-only "Additional Launch Arguments"
-     └─ Emu.exe                 x64 Xbox 360 emulator, D3D12 (VGPUDX12.dll, D3D12Core.dll, dxcompiler.dll)
+     └─ Emu.exe                 x64 host emulator, D3D12 (VGPUDX12.dll, D3D12Core.dll, dxcompiler.dll)
          │  LaunchArguments.txt: fusion mediaId=4c410008-... titleId=4C410008 aaBoostOn
          │                       aaBoostTargetMsaa=1 configurationId=...61042256
-         ├─ Flash\              360 system software: xboxkrnlcf.bin, xam.xex, hud.xex, ...
+         ├─ Flash\              system software: xam.xex, hud.xex, ...
          ├─ SystemPartition\Compatibility\xefu.xex, xefutitle.xex
-         │                      the Xbox 360's original-Xbox emulator
+         │                      Fusion compatibility layer
          ├─ xefu_*.dll, xeo3_*.dll (+ *_no.dll variants)
          │                      hash-named x64 PE modules - inferred: precompiled translations of the
          │                      360 modules above (the _no pair is unexplained)
-         ├─ XeO3_ShaderCache\4C410008, FFFE07D1   (Gladius, and the OG-Xbox emulator title)
+         ├─ XeO3_ShaderCache\4C410008, FFFE07D1   (Gladius, and Fusion)
          └─ Game\DefaultPackage + DefaultPackage.data\Data0000..0019   <- the game disc
 ```
 
 * `Emu.exe` cannot be opened for reading by user processes even though its ACL matches readable
-  files (it runs normally). Assumed to be enforced by the Xbox app's game filesystem filter.
-  **We do not attempt to read or modify it.** Nothing in GMM requires it.
-* Per-user state: `%LOCALAPPDATA%\Packages\Xbox360BackwardCompatibil.PrimaryGladius_ksqcvrsvwz2jp\`
-  (empty until first launch; save location still to be confirmed).
-* The installed files are managed by the Xbox app and can be repaired/updated at any time.
-  GMM may patch them in place, but only after backing up every file it touches (`gmm restore`).
+  files. GMM does not rely on reading this executable.
+* The launcher can repair or update installed files. GMM backs up the files it
+  changes so that `gmm restore` can restore the originals.
 
 ## 2. GOD / SVOD package (verified)
 
@@ -37,8 +33,8 @@ GameLaunchHelper.exe            appx entry point (Xbox app; "gameflt" launcher)
 
 | Offset | Field | Value |
 |---|---|---|
-| 0x000 | magic | `PIRS` (Microsoft-signed; RSA signature follows) |
-| 0x344 | content type (BE) | `0x00005000` = Xbox Original |
+| 0x000 | magic | `PIRS` (RSA signature follows) |
+| 0x344 | content type (BE) | `0x00005000` = original console game |
 | 0x360 | title ID (BE) | `0x4C410008` (LucasArts) |
 | 0x379 | SVOD descriptor | len 0x24, root hash at 0x37D (20 bytes) |
 | 0x391 | SVOD features | `0x40` = enhanced GDF layout |
@@ -66,9 +62,9 @@ streams, a full-file read) checks hashes later.
 
 | Path | Notes |
 |---|---|
-| `default.xbe` | the game (3.8 MB). PDB path `c:\Projects\Gladius\Protius\Project\xbox\Final\xboxpritus.exe` - engine "Protius" |
+| `default.xbe` | the game (3.8 MB). engine "Protius" |
 | `gladius.bec` | 472 MB archive, 26,558 entries - nearly all moddable content |
-| `data/Audio/XBOX/{Arena,Class,...}/` | `.XSB` (2.3 GB), `.XBB`, `.FLO` - per-arena / per-class banks, format TBD |
+| `data/Audio/<platform>/{Arena,Class,...}/` | `.XSB` (2.3 GB), `.XBB`, `.FLO` - per-arena / per-class banks, format TBD |
 | `data/movies/*.sfd`, `*.aix` | CRI Sofdec video + CRI ADX audio (existing community tools exist) |
 
 ## 4. BEC archive (verified)
@@ -94,23 +90,55 @@ streams, a full-file read) checks hashes later.
   separators to `/`, hash, binary search; **on miss, fall through to a chained archive** at
   `this+0x14C`. Strings `$$\gladius.bec`, `$$\lang_ENG.bec`, `z:\gladius.bec` are present.
 * Hash (VA `0x002251A0`): reflected CRC-32, poly 0xEDB88320, **init 0, no final XOR**.
-* Names: 2,154 of 26,558 recovered (`data/known-paths.txt`) from path strings in scripts and the XBE.
+* [Known paths](../../data/known-paths.txt) now label 2,423 of 26,558 entries. The author guide
+  investigation added 44 league and 58 shop names from file headers, plus 167 compiled scripts
+  from script references. For each town file, the proposed path hashed to the entry containing
+  its own name. For each script, `data/script/bin/<stem>.scb` hashed to an `SGOD` entry.
+  Treat names as candidates. For example, the existing `textures/data/levels/steppes/wanderingsoul/wanderingsoul_noon_cloudheavy_nc.scn`
+  resolves to script bytes. A matching hash alone doesn't prove the original name.
 
 Code: `src/Gladius.Formats/Bec/`.
 
 ## 5. Payload formats
 
+Counts below use the first four decompressed bytes of every entry in the Windows backup
+(title `4C410008`, verified with `gmm god-verify`). They include aliases.
+The text estimate uses the [extractor heuristic](../../src/Gladius.Formats/Bec/PayloadKind.cs).
+See [mod recipes](../game-files.md) for paths and examples.
+
 | Kind | Count | Status |
 |---|---|---|
-| Text token files (`.tok`, `.enc`, `.scp`, `.grd`, `.cut`, `.m3k`, `.prp`, ...) | ~60% | Readable. `KEY: values` lines, `//` comments, CRLF |
-| `PTTP` texture bundles (`.ptx`) | 3,699 | Chunks: `NAME` (tga names), `DTNT`, `NMPT`, `PFHD` (headers), `PADD`, `PTDT` (pixels, likely NV2A swizzled/DXT) |
-| `VERS` chunked binaries | 15,069 | Generic container: models, `.pan` camera tracks, ... Chunks `CPRT HEDR NAME BLNM MASK BLTK BKTM BOOL DCPT DCPD DCRT DCRD` |
-| `PAK1`, `SGOD`, `TINT`, `PMS2` | small | TBD |
-| `*_strings.bin`, `*_lines.bin` | few | Compiled sidecars, e.g. `config/skills_strings.bin` next to `skills.tok`. **Editing a .tok may require regenerating these.** |
+| Likely text | 3,920 | First 256 bytes printable ASCII, tab, CR or LF. Includes many `.tok` and `.enc` files. |
+| `PTTP` texture bundles (`.ptx`) | 3,775 | Chunks: `NAME`, `DTNT`, `NMPT` (tga names), `PFHD` (32-byte records: format `0x4100` DXT1 / `0x4300` DXT5, size, pixel offset relative to the record), `PADD`, `PTDT` (block-linear DXT, no unswizzle). Top mip decodes with [PttpBundle](../../src/Gladius.Formats/Textures/PttpBundle.cs); other formats not yet decoded |
+| `VERS` chunked binaries | 15,123 | Generic container: models, `.pan` camera tracks, ... Chunks `CPRT HEDR NAME BLNM MASK BLTK BKTM BOOL DCPT DCPD DCRT DCRD` |
+| `SGOD` | 1,945 | Compiled [DogScript](../../src/Gladius.Formats/Scripts/DogScript.cs), including the entry labelled as a scene above |
+| `PAK1`, `TINT`, `PMS2` | 119, 1,011, 58 | Other recognized signatures |
+| Remaining entries | 607 | Unclassified by the extractor |
+
+<a id="buildpaks"></a>**Buildpaks (verified 2026-12-14).** Boot code loads `$d\buildpaks\gamestartup.pak`
+(default.xbe VA 0x6DA85) before items, classes and skills. It holds `items.tok`, `classdefs.tok`,
+`prizes.tok`, `SwingMeter.tok` and `CurSchool.tok` as text, plus the `unit*.idx` tables and compiled
+skills: `skills.tok.brf`, `skills_lines.bin`, `skills_strings.bin`. `sysinit.pak` holds the fonts.
+When the string and line tables are loaded, the tokenizer (VA 0x1AD900) looks up `<file>.brf` first and
+opens the text only if that lookup fails, so edits to `data/config/skills.tok` alone have no effect in game
+(Empower Self range edits, tested 2026-12-14). Recompiling them into the pak made the same edits work
+in the official emulator (2026-12-14). The loose `data/config/skills_*.bin` copies are stale and
+aren't the ones used. The text copies in the pak match the loose files byte for byte.
+
+- PAK1: `"PAK1"`, u32 count, 16-byte records (name offset, data offset, size, tag; the tag is
+  constant per pak), NUL-terminated names, data aligned to 4 with 0xAF filler.
+  [PakArchive](../../src/Gladius.Formats/Paks/PakArchive.cs) round-trips all three paks byte for byte.
+- Compiled tok: see [CompiledTok](../../src/Gladius.Formats/Paks/CompiledTok.cs). Tokens are
+  split on whitespace and commas. A two-byte index is `0x80|(v&0x7F), v>>7`. JimB16's encoder adds
+  1 to the second byte, which doesn't match the game's decoder. The shipped stream re-encodes exactly. The loose
+  skills.tok tokenizes to the same 30,401 lines except seven that differ in content.
+- GMM ([BuildPakSync](../../src/Gladius.Build/BuildPakSync.cs)) mirrors changed loose files into these paks
+  and recompiles changed `.tok` files that a pak holds compiled. New lines and strings are appended, and unchanged lines keep the pak's version.
 
 Key gameplay files: `config/{skills,classdefs,gametweaks,prizes,badges,enemyschools,world,worldmap,
 storyevents,battlefx,newfx,swingmeter,mapgridstyles}.tok`; stat sets (`MODCORESTATSCOMP:`),
 item sets (`MODITEMSCOMP:`), encounters (`data/encounters/**`), leagues (`towns/leagues/*_leagues.tok`).
+Skills, classdefs, prizes, items and swingmeter are read from gamestartup.pak (see above).
 
 Path macros used by the engine: `$d` → `data`, `$l` → `data/levels`, `$t` → textures (exact
 expansion TBD), `$$` → archive/disc root.
@@ -129,17 +157,10 @@ expansion TBD), `$$` → archive/disc root.
   `Unknown Token %s in file %s`, `Version: %s Final QA 1`.
 * Fonts and loading screens are embedded as XBE sections (`PermFontTGA`, `LoadingScreenTGA`, ...).
 
-## 7. Experiments still to run
+## 7. Runtime experiments
 
-1. **Integrity test** (decides how modded builds can reach the Microsoft emulator). The emulator
-   only loads from the install folder, so: back up the affected `Data####` file, change it, launch,
-   then restore the backup (the Xbox app's *Repair* also restores it).
-   a. change one byte inside a *raw-stored* text entry (stored size 0 in `gmm bec-ls`, so the edit
-      stays a valid file), no hash fix → boots? file loads?
-   b. same change with the SVOD hash tree recomputed → boots?
-   If (a) or (b) works, GOD output is viable. 
-
-   **Results so far (2026-12-10):**
+1. **Integrity test (2026-12-10).** Two variants changed the same text entry.
+   Variant (a) kept the original hash tree. Variant (b) recomputed the tree.
    * (b) with `demo-green-text` (Data0017/0018 sub-hash blocks, every master hash block and the
      header root hash rewritten; `god-verify` clean): EmuMenu → Play → `Emu.exe` starts, then
      exits within seconds with no error shown. Its log only records hardware detection.
@@ -152,7 +173,7 @@ expansion TBD), `$$` → archive/disc root.
    * Test B = (a): `demo-green-text` data written, original header and all original hash blocks
      put back (so 2 data blocks fail their SVOD hash) → **boots, and the menu text is green**.
      At least for these blocks, the emulator doesn't check the data hash tree.
-   * Conclusion: for the Microsoft emulator, install must leave the header and hash blocks
+   * Conclusion: for the Windows emulator, install must leave the header and hash blocks
      untouched and write only data blocks. Recomputing the hash tree is what breaks it.
    * Test C: `default.xbe` path string `$$\gladius.bec` → `t:\gladius.bec` (2 bytes), modded
      archive placed in `T:` → `Emu.exe` exits ~12 s after Play, log `TITLE Fusion exiting, reason = 2`,
@@ -168,9 +189,8 @@ expansion TBD), `$$` → archive/disc root.
        `norandomencounters`) appear in none of `Content\xefu_*.dll` / `xeo3_*.dll`. So the check is a
        targeted integrity check on the executable, distinct from the per-block SVOD tree (bulk assets
        in Test B booted while mismatching that tree).
-     - Naming (per user): **Fusion** is the original-Xbox emulator, shipped as a 360 title and run
-       inside **XeO3 / Fission**, the Xbox 360 emulator. `xefu_*` = Fusion CPU modules, `xeo3_*` =
-       XeO3 modules. The rejection is Fusion's, at the OG-Xbox layer.
+     - **Fusion** runs inside **XeO3 / Fission**. The `xefu_*` modules belong to Fusion,
+       and `xeo3_*` to XeO3. Fusion rejected the executable.
      - No editable expected-hash sidecar found: `Partition1\Compatibility\config.bin` is all zeros,
        `SystemExtPartition\system.manifest` is the generic 360 dashboard manifest (dash.xex/Guide),
        and the recompiler DLLs don't carry the XBE image. The executable's integrity is anchored in
@@ -180,28 +200,24 @@ expansion TBD), `$$` → archive/disc root.
      (reproduced exactly for every section). Patching a byte in `.rdata` (the `"Resume Game"` string)
      AND rewriting that section's digest — both data-block writes inside `default.xbe` — got **past**
      the layer that caused reason=2. Result: the title no longer exits; it now **hangs at the
-     original-Xbox boot splash** and never reaches the game. So the section-digest check (layer 1) is
+     console boot splash** and never reaches the game. So the section-digest check (layer 1) is
      satisfiable by honest recomputation, no key needed.
    * **Test F (2026-12-11): the hang is the XBE header RSA signature.** On an otherwise-vanilla game,
      flipped a single byte in the XBE digital-signature field (offset 0x4, 256 bytes, which is NOT
      itself covered by the signature) → **same splash hang**. Nothing hashed changed, so the only
-     thing affected is signature validity. Conclusion: Fusion's emulated Xbox kernel verifies the
+     thing affected is signature validity. Conclusion: Fusion's guest kernel verifies the
      retail RSA signature over the XBE header (the header includes the per-section digests, so fixing
      a section digest in Test E necessarily invalidated the signature → the Test E hang is the same
-     wall). We cannot forge this signature (Microsoft private key).
-   * **Conclusion for native code mods on the Microsoft emulator:** the executable is gated by the
-     emulated kernel's RSA signature check. Layer 1 (section digests) is beatable; layer 2 (header
-     signature) is not, short of **bypassing the signature check inside Fusion** — patching the
-     emulator/kernel so unsigned XBEs run (the OG-Xbox modchip/softmod equivalent), or replacing the
-     verification public key and re-signing with our own. This is the route being pursued on the
-     official emulator (user has authorization). The alternative is **xemu**, which performs no such
-     check and also removes the fixed disc-size budget (`gmm build-xiso`). DogScript/data mods remain
-     the route that already works unmodified. Tooling: `gmm poke` / `gmm unpoke` apply and revert raw
+     wall).
+   * **Native mods.** The header signature covers section digests. Data and DogScript mods
+     work without editing the executable. The xemu image builder (`gmm build-xiso`) also
+     avoids the fixed package size limit.
+   * Research tools include `gmm-research poke` / `gmm-research unpoke` apply and revert raw
      XBE byte patches (own backup, independent of the mod backup); `poke` takes multiple
      `<offset> <repl>` pairs so a byte edit and its section-digest fix land together.
    * **Test G (2026-12-11): the emulator's recompiled DLLs are patchable and XeO3 runs the patched
-     bytes.** The stack is XeO3/Fission (360 emulator, Windows x64) → Fusion (OG-Xbox emulator) →
-     Gladius. `C:\XboxGames\Gladius\Content\xefu_*.dll` / `xeo3_*.dll` are XeO3 AOT-recompiled guest
+     bytes.** The stack is XeO3/Fission (Windows x64) → Fusion (guest emulator) →
+     Gladius. `C:\Games\Gladius\Content\xefu_*.dll` / `xeo3_*.dll` are XeO3 AOT-recompiled guest
      code (x64 PE; r15 = guest memory base, r14 = guest stack, XBE mapped at guest 0x10000, guest
      return addresses pushed before `jmp` = recompiled CALLs). `xefu_69c41281_00027bcf.dll` hosts the
      recompiled guest XBE-load path (`cmp dword[rsi+r15],0x48454258` XBEH check at va 0x1800360a9 /
@@ -223,28 +239,26 @@ expansion TBD), `$$` → archive/disc root.
      byte-identical keeps the RSA signature valid (the signature covers the header, which holds the
      digests — untouched here). Confirmed on-screen: `"Resume Game"`->`"GMM OK Game"` in `.rdata`,
      header untouched, digest-bypass patch applied → the in-game pause menu shows "GMM OK Game".
-     **Recipe for native code/data mods on the Microsoft emulator:** (1) one-time, patch
+     **Recipe for native code/data mods on the Windows emulator:** (1) one-time, patch
      `xefu_69c41281_00027bcf.dll` @0x34b5c `75`->`EB`; (2) per mod, edit bytes inside existing XBE
      sections (`.text` code included) and never touch the header (offsets below the first section's
      raw address: the signature at 0x4 and every section's SHA-1 digest at sechdr+0x24). Limitation:
      in-place edits only — no new/resized/relocated sections or new imports (those are header
-     changes). Reversible: `gmm unpoke` for the package, restore the DLL from backup or via the Xbox
-     app's Repair. Robustness: the DLL patch is in the MS install and is reverted by an Xbox-app
-     update/Repair, so it must be reapplied. This makes damage formulas, the swing meter, and other
-     logic DogScript can't reach moddable on the official emulator — gmm should manage the DLL patch
-     and header-safe section patching as a first-class, reversible code-mod type.
+     changes). Reversible: `gmm-research unpoke` for the package, restore the DLL from backup.
+     A launcher update or repair can revert DLL changes.
 
    * **Built into gmm (2026-12-11).** Done. `[[xbe_patch]]` mod type (`off`/`va`, `bytes` hex/str,
      optional `expect`) in `Mod`; `XbeImage` parses sections and enforces header-safety
      (`SectionForFileRange`/`IsHeaderOffset` — a patch must lie inside a section's raw data, never the
      header). `EmuDigestPatch` locates the digest-check site by the byte signature
      `84 C0 75 57 BF 90 01 00 C0` (`test al,al; jne; mov edi,0xC0000190`) across the `xefu_*.dll`
-     modules and flips the `jne`->`jmp`; `gmm emu-patch` / `emu-unpatch`, idempotent, with backup.
+     modules and flips the `jne`->`jmp`; `gmm-research emu-patch` / `emu-unpatch`, idempotent, with backup.
      `gmm install` applies the emu patch automatically when any mod has XBE patches, then patches
      default.xbe **at its final location after the BEC repack/compaction relocates it** (a post-pass),
-     with conflict detection and read-back; `gmm restore` reverts both. Validated end-to-end:
-     `mods/native-code-demo` ("Resume Game"->"Resume GMM") installs alongside the four data mods and
-     reads back correct, header byte-identical.
+     with conflict detection and read-back. `gmm restore` reverts both. The retired
+     [pause label experiment](retired-pause-label/patches/xbe.toml.txt) installed alongside
+     four data mods. Read-back confirmed the bytes and unchanged header. The visible label
+     change was unconfirmed. Its [manifest](retired-pause-label/manifest.toml.txt) is kept for reference.
 
 ### Caveat 1 (in-place edits only): analysis and the path to lifting it
 
@@ -260,7 +274,7 @@ expansion TBD), `$$` → archive/disc root.
       an existing section the mod doesn't need (candidate data sections: `DSPImage` 0x6168, `DOLBY`
       0x716c, `PermFontTGA`/`LoadingScreenTGA`, etc.; or dead code inside `.text`) with new code/data,
       and redirect existing code to it with in-place jumps. Executing code from a non-exec section
-      depends on whether Fusion enforces per-section NX (OG Xbox effectively did not; likely RWX) —
+      depends on whether Fusion enforces per-section NX —
       untested. Game-specific and destructive to whatever was there, but needs nothing new.
    2. **Signature bypass (general; needs a second one-time emulator patch).** Bypass the header
       signature/hash check the same way the section-digest check was bypassed. With both checks
@@ -285,13 +299,10 @@ expansion TBD), `$$` → archive/disc root.
      a `xeo3_*.dll` reading a near-null guest pointer (fault addr ~guest_base+0xC). So we got past the
      gate, but the verify routine (guest 0x80023ea0) leaves required state (a struct/pointer) unset
      when it fails internally; forcing the outer `jne` skips that setup and later kernel code derefs
-     null. To bypass cleanly, go INSIDE the verify (guest 0x80023ea0) and force its internal pass/fail
-     comparison so the routine runs its full success path and returns a valid result, instead of
-     flipping the caller's branch. Next: trace guest 0x80023ea0's recompiled block, find its internal
-     compare, retest. (Reverted after the test; digest gate left in place.)
+     null. The test change was reverted.
 
    * **Test J (2026-12-11): live debugging — the signature verify is NATIVE Emu.exe code.** Built a
-     Win32 tracer (scratchpad/emudbg.py, emutrace.py). Confirmed we can `DebugActiveProcess` the
+     Win32 tracer (`research/emulator-tools/emudbg.py`, `emutrace.py`). Confirmed we can `DebugActiveProcess` the
      running Emu.exe and Read/WriteProcessMemory it (NOT a Protected Process at runtime). Method: patch
      a spin-wait (`EB FE`) into xefu at the verify entry (file 0x356b6 / host 0x1800362b6) so boot
      parks there; attach; break in with a temp INT3; read guest base from r15 (= 0x300000000, XBE at
@@ -313,7 +324,7 @@ expansion TBD), `$$` → archive/disc root.
      untouched; uses only the already-deployed digest bypass) needs none of this.
 
    * **Test K (2026-12-11): full verify architecture + crash root cause (automated live debugging).**
-     Added an automated harness (scratchpad: emudbg.py `waitpark`/`dump`, emutrace.py, crashinfo.py)
+     Added an automated harness (`emudbg.py` `waitpark`/`dump`, emutrace.py, crashinfo.py)
      that launches via `gmm launch`, waits for the spin-park, attaches, traces, and kills — no manual
      restarts. Findings: (1) The verify DRIVER is Emu.exe code (SHA1_Init at Emu+0x1764, SHA1_Transform
      at Emu+0x178c with the SHA-1 round constants; driver at Emu+0x8080c). Emu.exe computes SHA-1 over
@@ -347,25 +358,21 @@ expansion TBD), `$$` → archive/disc root.
      ahead-of-time (AOT) code translation** — the file `xefu_69c41281_00027bcf.dll` IS Gladius's
      translated code — and the translated-image NAME is derived from the **XBE's identity (header/
      signature hash)**. Change any header byte -> new identity -> the emulator looks for a differently
-     named translated image (`xefu_90c29cfe...`) that only Microsoft's offline translator could have
+     named translated image (`xefu_90c29cfe...`) that only the offline translator could have
      produced -> fatal. CONSEQUENCES:
        1. **Header edits are blocked outright** (new/grown/relocated sections, new imports) — not by
-          the signature verify but by the AOT-image-name lookup. The signature crack is therefore MOOT
-          for this goal; defeating it does not help, because the title's code image is missing.
+          the signature verify but by the AOT-image-name lookup. The modified title has no matching code image.
        2. **Native x86 CODE injection is not viable on this emulator.** The title's code runs from the
           precompiled AOT translation, not re-derived from (edited) XBE bytes; the emulator relies on
           matching precompiled images rather than re-translating modified code. (A runtime JIT path
           exists for some blocks, but the main title image is AOT and identity-matched.)
        3. **In-place DATA edits remain the reliable, proven mod surface** (header byte-identical, the
           shipped digest bypass): textures, strings, tables, engine/script data, DogScript — anything
-          the game reads from guest memory at runtime. The shipped "native-code-demo" is in fact a
-          DATA edit (the UI string "Resume Game"->"Resume GMM"), which is exactly why it works.
-       4. **Disc-space expansion (P0) is unaffected** — it is a package/XISO-repack concern that never
+          the game reads from guest memory at runtime. A string match in the executable alone
+          does not tell us whether the UI reads that copy.
+       4. **Disc-space expansion is unaffected** — it is a package/XISO-repack concern that never
           touches the XBE or its translation.
-     NET: caveat 1 (no header edits) is not a bug to fix but an architectural property of the official
-     emulator's AOT model. Mod strategy should center on DATA/texture/script edits and disc repack,
-     not native code. The full signature-verify RE and the automated live-debug harness are retained
-     as research; all experiments were reverted and the clean install verified booting (sustained).
+     The game booted normally after the test changes were reverted.
 
    * **Test N (2026-12-11): native code changes DO work — by patching the translated image.** Follow-up
      to Tests L–M: although the XBE's code is never executed, the AOT translation that *is* executed
@@ -373,8 +380,7 @@ expansion TBD), `$$` → archive/disc root.
      Confirmed end-to-end: a runtime RIP sampler found the hottest game-code loop at RVA `0x1438234`
      (the per-frame timing/vsync busy-wait — guest ~`0x2ac184`, `cmp eax,edi; jb loop` polling a timer
      at guest `[edx]`). Patching its back-edge `jb`(72)→`nop nop` removed the frame cap (game ran, no
-     crash); patching it `jb`→`jmp`(EB) made the wait infinite and the game **froze** (user-confirmed:
-     cursor dead, menu unresponsive) — then reverted cleanly to a normal boot. So:
+     crash); patching it `jb`→`jmp`(EB) made the wait infinite and the game **froze** (the cursor and menu stopped responding) — then reverted cleanly to a normal boot. So:
        - XBE code edit (HLT at entry) → inert.
        - `xefu_a66ef748` code edit → takes effect (run / freeze as patched).
      TRANSLATION FORMAT (how to patch): blocks are DIRECTLY recompiled (not interpreted). Register
@@ -387,7 +393,7 @@ expansion TBD), `$$` → archive/disc root.
      PC (`mov [rsp+0x20],<next PC>`). LOCATING code: every guest address is embedded as an immediate in
      its block prologue, so a guest VA → host site mapping is just a search for `41 B8 <VA> 41 B9`
      (~91.7k blocks in this image). CAVEATS for a tool: the game-code image is per-title-version named
-     (`xefu_a66ef748_4d8f9694_...`), so an Xbox-app update can change it; patches must be located by
+     (`xefu_a66ef748_4d8f9694_...`), so a launcher update can change it; patches must be located by
      marker + verified against expected host bytes, and re-applied after updates (like the digest
      bypass). Crafting a patch still requires reading the recompiled host code for the target guest
      routine — doable per-change, not a one-click feature. All experiments reverted; install verified
@@ -395,32 +401,31 @@ expansion TBD), `$$` → archive/disc root.
 
    * **Reproducing the translated-image fault (Test L), step by step.** The point of this procedure is
      to demonstrate the identity-keyed AOT lookup: change one byte of the signed header, and the
-     emulator looks for a translated image that does not exist and stops. It is fully reversible and
-     touches only the user's own installed copy.
+     emulator looks for a translated image that does not exist and stops. This test modifies the installed package.
 
      1. Target. The game's `default.xbe` lives inside the GOD package at
-        `C:\XboxGames\Gladius\Content\Game\DefaultPackage` (header file `DefaultPackage`, payload in
+        `C:\Games\Gladius\Content\Game\DefaultPackage` (header file `DefaultPackage`, payload in
         `DefaultPackage.data\Data####`). The XBE header's signature field is 256 bytes at XBE offset
         `0x4`. Changing any header byte changes the XBE identity; `0x4` is a convenient, inert choice
         because the signature is not otherwise interpreted once validation is in play.
      2. Make the change (one byte), via gmm's raw editor, which writes through the package to the XBE
         and records an undo:
-            gmm poke "C:\XboxGames\Gladius\Content\Game\DefaultPackage" default.xbe 0x4 hex:b9
+            gmm-research poke "C:\Games\Gladius\Content\Game\DefaultPackage" default.xbe 0x4 hex:b9
         (`b9` is arbitrary — any value different from the current byte works. gmm reads it back and
-        prints the exact `gmm unpoke ...` needed to revert.)
+        prints the exact `gmm-research unpoke ...` needed to revert.)
      3. Leave the emulator's own files (`xefu_*.dll`, `xeo3_*.dll`, `Emu.exe`) untouched and vanilla.
         No section-digest change is needed — editing only the signature field does not alter any
         section's bytes, so the per-section digests still match on their own.
-     4. Launch (`gmm launch`, or normally from the Xbox app) and watch. The emulator starts, brings up
+     4. Launch (`gmm launch`, or normally from the launcher) and watch. The emulator starts, brings up
         its kernel and allocates working set to ~1.8 GB over the first ~10 s, then at ~18 s stops with
         the hardware-diagnostics dialog and, in the log, lines of the form:
             GENERAL Failed to create translated image path from xefu_<newhash>_<...>
             GENERAL FATAL ERROR - Failed to load translated image xefu_<newhash>_<...>
         where `<newhash>` differs from the shipped `xefu_69c41281_00027bcf` — that is the renamed
         lookup produced by the one-byte identity change. Log path:
-        `%LOCALAPPDATA%\Packages\Xbox360BackwardCompatibil.PrimaryGladius_ksqcvrsvwz2jp\LocalCache\Local\logs\stdout.txt`.
+        `%LOCALAPPDATA%\Packages\<Gladius package family>\LocalCache\Local\logs\stdout.txt`.
      5. Revert, and confirm a clean boot:
-            gmm unpoke "C:\XboxGames\Gladius\Content\Game\DefaultPackage"
+            gmm-research unpoke "C:\Games\Gladius\Content\Game\DefaultPackage"
         then launch again — it boots and runs normally (sustained > 30 s), confirming the install is
         back to its original state.
 
@@ -431,12 +436,12 @@ expansion TBD), `$$` → archive/disc root.
 
    * **Test M (2026-12-11): where game code lives, and why XBE code edits do nothing.** Pursuing a way
      to enable native code changes, we found the game's code and its execution model:
-       - A runtime sampler (scratchpad `sampler.py`: suspend each Emu.exe thread, read RIP, bucket by
+       - A runtime sampler (`sampler.py`: suspend each Emu.exe thread, read RIP, bucket by
          module) shows guest execution in the xeo3 kernel images and in `xefu_a66ef748` — a DIFFERENT,
          5-part-named image than the startup shim `xefu_69c41281`.
        - All translated images (including the 5-part ones) are SHIPPED in the package dir; none is
          generated at runtime. There is no runtime translator — the emulator selects among a fixed set
-         of Microsoft-precompiled images.
+         of precompiled images.
        - Scanning each image for embedded guest-address immediates: `xefu_a66ef748` is 52 MB and holds
          ~141k game-code block markers spanning guest `0x10000..0x5f0017` — i.e. it IS Gladius's whole
          game code, ahead-of-time translated. (`xefu_69c41281`, 1.6 MB, is only the loader/startup
@@ -460,14 +465,14 @@ expansion TBD), `$$` → archive/disc root.
      All experiments reverted; install verified booting with its mods (digest bypass on).
 
 
-## 8. Emulated hard drive (Microsoft emulator)
+## 8. Emulated hard drive (Windows emulator)
 
-Per-user state is in `%LOCALAPPDATA%\Packages\Xbox360BackwardCompatibil.PrimaryGladius_ksqcvrsvwz2jp\LocalCache\Local\`:
+Per-user state is in `%LOCALAPPDATA%\Packages\<Gladius package family>\LocalCache\Local\`:
 
 | Path | What |
 |---|---|
-| `VirtualDrive\Harddisk\Cache1\RawPartition` | FATX image (`XTAF`, big-endian, 64 KB clusters, FAT16, cluster 1 at 0x12000, ~2.2 GB). Root holds `Xbox0`, `Xbox1`, `Xbox2` = the original Xbox's `X:`, `Y:`, `Z:` cache partitions |
-| `VirtualDrive\Harddisk\Partition1\Compatibility\Xbox1\TDATA`, `UDATA` | Plain Windows folders = original Xbox `E:\TDATA` / `E:\UDATA` (title data `T:`, saves `U:`) |
+| `VirtualDrive\Harddisk\Cache1\RawPartition` | FATX image (`XTAF`, big-endian, 64 KB clusters, FAT16, cluster 1 at 0x12000, ~2.2 GB). Contains the three cache partitions `X:`, `Y:` and `Z:` |
+| `VirtualDrive\Harddisk\Partition1\Compatibility\<guest>\TDATA`, `UDATA` | Guest title data and saves (`E:\TDATA` and `E:\UDATA`) |
 | `logs\stdout.txt` | Emulator log (hardware detection; `TITLE Fusion exiting, reason = N` on title exit) |
 | `Settings.ini` | EmuMenu display/audio settings |
 
@@ -479,7 +484,7 @@ read, in 2 KB sectors. So nothing placed on `Z:` beforehand survives, and the di
 authoritative. Header field `0x0C` (low 24 bits, flags in the top byte) is rounded up to 0x800 and
 used as an allocation size; that rounded value is what differs in the cached header.
 
-## 9. Disc space budget (Microsoft emulator)
+## 9. Disc space budget (Windows emulator)
 
 The package size is fixed by the signed header, and code can't be patched (§7), so mods must fit in
 the existing 3,382 MB volume.
@@ -523,8 +528,7 @@ hash tree is consistent). `XdvdfsDirectory.Encode` reproduces every one byte for
 
 * Vanilla image: 3,252,871,168 bytes (the GOD volume's 129 MB of gaps are gone). `gmm disc-hash` of
   the image and of the package match for all 766 files.
-* With the current mod list (texture-remaster-xbox, demo-script-text, skip-intro-movie,
-  fast-cutscenes; 564 archive entries replaced), `gladius.bec` grows from 472,020,992 bytes to
+* With four test mods (564 archive entries replaced), `gladius.bec` grows from 472,020,992 bytes to
   781,342,720 when changes are appended, or 725,876,639 with `--compact`. 47 MB of that difference
   is replaced payloads left behind by appending; the rest is recompression.
 * **Open risk, inferred:** the game recreates `z:\gladius.bec` at the archive's full size on every
@@ -534,8 +538,7 @@ hash tree is consistent). `XdvdfsDirectory.Encode` reproduces every one byte for
   `gladius.bec`. Both need testing in xemu.
 * Not yet tested: booting either image in xemu.
 
-## 11. Experiments still to run (continued)
+## 11. Open questions
 
-2. Find the save location and format after a first launch.
-3. Confirm max local players (2 confirmed; 4 believed).
-4. Identify the battle turn loop, action selection for human units, and swing-meter resolution.
+The save format, maximum player count and battle loop remain under investigation.
+Two local players have been confirmed.

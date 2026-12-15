@@ -59,7 +59,10 @@ public sealed class GodPackage : IXdvdfsSource
 
     /// <param name="headerPath">Path to the package header file (e.g. Content\Game\DefaultPackage).
     /// Data files are expected in "&lt;headerPath&gt;.data\Data####".</param>
-    public static GodPackage Open(string headerPath)
+    public static GodPackage Open(string headerPath) => Open(headerPath, null);
+
+    /// <summary>Read selected data files from their original backups, leaving the live game intact.</summary>
+    public static GodPackage Open(string headerPath, IReadOnlyDictionary<string, string>? originals)
     {
         var header = new byte[0x1000];
         using (var fs = File.OpenRead(headerPath))
@@ -72,9 +75,19 @@ public sealed class GodPackage : IXdvdfsSource
             throw new InvalidDataException($"Not an STFS-family package (magic '{magic}').");
 
         var dataDir = headerPath + ".data";
-        var files = Directory.GetFiles(dataDir, "Data????").Order(StringComparer.OrdinalIgnoreCase)
-            .Select(File.OpenRead).ToArray();
-        if (files.Length == 0) throw new FileNotFoundException("No SVOD data files found.", dataDir);
+        var paths = Directory.GetFiles(dataDir, "Data????").Order(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (paths.Length == 0) throw new FileNotFoundException("No SVOD data files found.", dataDir);
+        var files = new FileStream[paths.Length];
+        try
+        {
+            for (int i = 0; i < paths.Length; i++)
+                files[i] = File.OpenRead(originals?.GetValueOrDefault(paths[i]) ?? paths[i]);
+        }
+        catch
+        {
+            foreach (var file in files) file?.Dispose();
+            throw;
+        }
 
         var pkg = new GodPackage(header, files);
         if (pkg.VolumeType != 1)

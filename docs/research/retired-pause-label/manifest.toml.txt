@@ -1,0 +1,6 @@
+category = "Interface"
+id = "native-code-demo"
+name = "Pause Menu Label"
+version = "0.1.0"
+game = "4C410008"
+description = "Renames the pause menu’s Resume Game entry to Resume GMM. This changes text data in the game executable and requires an emulator modification."

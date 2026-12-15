@@ -1,9 +1,0 @@
-id      = "demo-script-text"
-name    = "Demo: Script Text"
-version = "0.1.0"
-authors = ["Gladius Mod Manager"]
-description = "Changes one line of dialogue in each campaign's first sparring battle. The lines live in compiled DogScript files (.scb), so this checks that modified scripts load."
-
-game = "4C410008"
-gmm  = ">=0.1"
-sync = "cosmetic"

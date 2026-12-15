@@ -1,0 +1,83 @@
+name: Verify registry
+
+# Authors change only mods/<id>.json. Every pull request that touches the registry is checked: all mod
+# files must be valid, and each changed mod file's offered versions are downloaded at their pinned
+# commits and compared against the listed SHA-256 hashes. After merge, index.json is rebuilt from the
+# mod files and committed, so pull requests for different mods never conflict on it.
+on:
+  pull_request:
+    paths: ["mods/**", "index.json", ".github/scripts/verify_registry.py", ".github/workflows/verify-registry.yml"]
+  push:
+    branches: [main]
+    paths: ["mods/**", "index.json", ".github/scripts/verify_registry.py", ".github/workflows/verify-registry.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: registry-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Find changed mod files
+        id: changed
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ "$EVENT" = "workflow_dispatch" ] || [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ] \
+             || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            ids=$(find mods -maxdepth 1 -name '*.json' -printf '%f\n' 2>/dev/null | sed 's/\.json$//')
+          else
+            ids=$(git diff --name-only "$BASE" HEAD -- 'mods/*.json' | xargs -r -n1 basename | sed 's/\.json$//')
+          fi
+          echo "ids=$(echo $ids)" >> "$GITHUB_OUTPUT"
+          echo "Mods to download: ${ids:-none}"
+
+      - name: Verify mod files and downloads
+        env:
+          IDS: ${{ steps.changed.outputs.ids }}
+        # shellcheck disable=SC2086
+        run: python .github/scripts/verify_registry.py --download $IDS
+
+  index:
+    needs: verify
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Rebuild index.json
+        run: python .github/scripts/verify_registry.py --write-index
+
+      - name: Commit index.json if it changed
+        run: |
+          if git diff --quiet -- index.json; then
+            echo "index.json is current."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add index.json
+          git commit -m "Rebuild index.json"
+          git push

@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.IO.Compression;
+using System.Runtime.ExceptionServices;
 
 namespace Gladius.Formats.Bec;
 
@@ -108,7 +109,8 @@ public sealed class BecArchive : IDisposable
     }
 
     /// <summary>Rebuilds a v3 archive within a caller-supplied disc budget, allowing entries to move.</summary>
-    public void Repack(Stream destination, IReadOnlyDictionary<uint, byte[]> replacements, long capacity)
+    public void Repack(Stream destination, IReadOnlyDictionary<uint, byte[]> replacements, long capacity,
+                       BecRepackCache? cache = null)
     {
         if (Version != 3 || Alignment == 0)
             throw new NotSupportedException("Repacking requires a version 3 BEC with a valid alignment.");
@@ -121,57 +123,127 @@ public sealed class BecArchive : IDisposable
         destination.Position = Align(tableEnd);
         uint maxStored = HeaderUnknown & 0x00FFFFFF;
 
-        // Keep the original physical order and shared offsets for all unchanged payloads.
-        foreach (int i in Enumerable.Range(0, _entries.Length).OrderBy(i => _entries[i].Offset))
+        // Keep stock aliases together only when their new bytes and storage mode agree.
+        // The first owner is always written before its aliases, even across batches.
+        var order = Enumerable.Range(0, _entries.Length).OrderBy(i => _entries[i].Offset).ToArray();
+        var owners = new Dictionary<uint, int>();
+        var aliases = new Dictionary<int, int>();
+        var changedOwners = new List<int>();
+        uint? lastOffset = null;
+        foreach (int i in order)
         {
-            BecEntry entry = _entries[i];
-            if (replacements.TryGetValue(entry.Hash, out var replacement))
+            var e = _entries[i];
+            if (e.Size == 0) continue;
+            if (!replacements.TryGetValue(e.Hash, out var data))
             {
-                byte[] bytes = entry.IsCompressed ? Compress(replacement, CompressionLevel.SmallestSize) : replacement;
-                uint stored = entry.IsCompressed ? (uint)bytes.Length : 0;
-                if (stored > 0x00FFFFFF)
-                    throw new NotSupportedException($"Compressed entry {entry.Hash:x8} exceeds the 24-bit BEC size field.");
-                maxStored = Math.Max(maxStored, stored);
-                rebuilt[i] = entry with
-                {
-                    Offset = Append(bytes),
-                    StoredSize = stored,
-                    Size = (uint)replacement.Length,
-                };
+                owners.TryAdd(e.Offset, i);
+                continue;
             }
-            else if (entry.Size == 0)
+            if (lastOffset != e.Offset) changedOwners.Clear();
+            lastOffset = e.Offset;
+            int owner = changedOwners.FindIndex(j => _entries[j].IsCompressed == e.IsCompressed &&
+                data.AsSpan().SequenceEqual(replacements[_entries[j].Hash]));
+            if (owner < 0) changedOwners.Add(i);
+            else aliases.Add(i, changedOwners[owner]);
+        }
+
+        cache?.Begin(_entries.Length, Alignment);
+        byte[]? Prepare(int i)
+        {
+            if (aliases.ContainsKey(i)) return null;
+            var entry = _entries[i];
+            if (replacements.TryGetValue(entry.Hash, out var data))
             {
-                rebuilt[i] = entry;
+                if (!entry.IsCompressed) return data;
+                return cache?.TryReuse(i, entry.Hash, data, replacement: true)
+                    ?? CompressAndRemember(i, data, replacement: true);
             }
+            if (entry.Size == 0 || owners[entry.Offset] != i) return null;
+
+            var group = payloadGroups[entry.Offset];
+            uint length = group.Max(e => e.IsCompressed ? e.StoredSize : e.Size);
+            var bytes = ReadStored(entry.Offset, length);
+            // A one-sector stream cannot shrink enough to save space. Mixed groups
+            // must keep their original bytes and each member's original metadata.
+            if (!entry.IsCompressed || length <= Alignment || group.Any(e => e.StoredSize != entry.StoredSize))
+                return bytes;
+            return cache?.TryReuse(i, entry.Hash, bytes, replacement: false)
+                ?? CompressAndRemember(i, bytes, replacement: false);
+        }
+
+        byte[] CompressAndRemember(int index, byte[] source, bool replacement)
+        {
+            byte[] result;
+            if (replacement)
+                result = Compress(source, CompressionLevel.SmallestSize);
             else
             {
-                if (!uniquePayloads.TryGetValue(entry.Offset, out var payload))
+                using var input = new ZLibStream(new MemoryStream(source), CompressionMode.Decompress);
+                using var plain = new MemoryStream();
+                input.CopyTo(plain);
+                var smaller = Compress(plain.GetBuffer().AsSpan(0, (int)plain.Length), CompressionLevel.Optimal);
+                result = Align(smaller.Length) < Align(source.Length) ? smaller : source;
+            }
+            cache?.Remember(index, source, result, replacement);
+            return result;
+        }
+
+        // Bound outstanding buffers by batching on input size. Only compression runs
+        // in parallel. Reads lock the source stream, and writes retain physical order.
+        var options = new ParallelOptions { MaxDegreeOfParallelism = Math.Min(8, Environment.ProcessorCount) };
+        for (int start = 0, end = 0; start < order.Length; start = end)
+        {
+            long volume = 0;
+            do
+            {
+                var e = _entries[order[end++]];
+                volume += replacements.TryGetValue(e.Hash, out var data) ? data.Length : (long)e.Size;
+            } while (end < order.Length && volume < (64L << 20));
+
+            var batch = new byte[]?[end - start];
+            try
+            {
+                Parallel.For(start, end, options, j => batch[j - start] = Prepare(order[j]));
+            }
+            catch (AggregateException error)
+            {
+                // Preserve the caller's I/O and format error handling.
+                ExceptionDispatchInfo.Capture(error.Flatten().InnerExceptions[0]).Throw();
+                throw;
+            }
+
+            for (int j = start; j < end; j++)
+            {
+                int i = order[j];
+                var entry = _entries[i];
+                var bytes = batch[j - start];
+                if (aliases.TryGetValue(i, out int owner))
                 {
-                    var group = payloadGroups[entry.Offset];
-                    uint length = group.Max(e => e.IsCompressed ? e.StoredSize : e.Size);
-                    var bytes = ReadStored(entry.Offset, length);
-                    uint stored = entry.StoredSize;
-                    if (entry.IsCompressed && group.All(e => e.StoredSize == stored))
-                    {
-                        // Only replace a shared stream when every entry agrees on its stored size.
-                        using var input = new ZLibStream(new MemoryStream(bytes), CompressionMode.Decompress);
-                        using var uncompressed = new MemoryStream();
-                        input.CopyTo(uncompressed);
-                        var smaller = Compress(uncompressed.ToArray(), CompressionLevel.Optimal);
-                        if (Align(smaller.Length) < Align(bytes.Length))
-                        {
-                            bytes = smaller;
-                            stored = (uint)bytes.Length;
-                        }
-                    }
-                    payload = (Append(bytes), stored);
-                    uniquePayloads.Add(entry.Offset, payload);
+                    var shared = rebuilt[owner];
+                    rebuilt[i] = entry with { Offset = shared.Offset, StoredSize = shared.StoredSize, Size = shared.Size };
                 }
-                // For groups with mixed formats or lengths, each entry retains its own metadata.
-                uint storedSize = payloadGroups[entry.Offset].All(e => e.StoredSize == entry.StoredSize)
-                    ? payload.StoredSize
-                    : entry.StoredSize;
-                rebuilt[i] = entry with { Offset = payload.Offset, StoredSize = storedSize };
+                else if (replacements.TryGetValue(entry.Hash, out var replacement))
+                {
+                    uint stored = entry.IsCompressed ? (uint)bytes!.Length : 0;
+                    if (stored > 0x00FFFFFF)
+                        throw new NotSupportedException($"Compressed entry {entry.Hash:x8} exceeds the 24-bit BEC size field.");
+                    maxStored = Math.Max(maxStored, stored);
+                    rebuilt[i] = entry with { Offset = Append(bytes!), StoredSize = stored, Size = (uint)replacement.Length };
+                }
+                else if (entry.Size == 0)
+                    rebuilt[i] = entry;
+                else
+                {
+                    if (bytes != null)
+                    {
+                        uint stored = entry.IsCompressed ? (uint)bytes.Length : 0;
+                        uniquePayloads.Add(entry.Offset, (Append(bytes), stored));
+                    }
+                    var payload = uniquePayloads[entry.Offset];
+                    uint size = payloadGroups[entry.Offset].All(e => e.StoredSize == entry.StoredSize)
+                        ? payload.StoredSize : entry.StoredSize;
+                    rebuilt[i] = entry with { Offset = payload.Offset, StoredSize = size };
+                }
             }
         }
 
@@ -269,7 +341,7 @@ public sealed class BecArchive : IDisposable
         return -1;
     }
 
-    private byte[] ReadStored(uint offset, uint size)
+    internal byte[] ReadStored(uint offset, uint size)
     {
         var bytes = new byte[size];
         lock (_stream)
@@ -280,7 +352,7 @@ public sealed class BecArchive : IDisposable
         return bytes;
     }
 
-    private static byte[] Compress(byte[] data, CompressionLevel level)
+    private static byte[] Compress(ReadOnlySpan<byte> data, CompressionLevel level)
     {
         using var output = new MemoryStream();
         using (var z = new ZLibStream(output, level, leaveOpen: true))

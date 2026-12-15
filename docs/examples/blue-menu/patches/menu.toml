@@ -1,0 +1,4 @@
+[[replace]]
+file = "data/config/ui.txt"
+find = "COLOR Menu\t225 168 104"
+with = "COLOR Menu\t100 200 255"

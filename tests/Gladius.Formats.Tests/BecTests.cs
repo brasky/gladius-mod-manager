@@ -216,6 +216,110 @@ public class BecArchiveTests
     }
 
     [Fact]
+    public void Repack_reuses_only_matching_payloads_and_rebuilds_bad_cache_entries()
+    {
+        byte[] noise = new byte[12000];
+        new Random(45).NextBytes(noise);
+        var stock = BuildArchive(("original", noise, true, 0), ("texture", [4], true, 2), ("config", [0], true, 0));
+        using var source = BecArchive.Open(new MemoryStream(stock));
+        var changes = new Dictionary<uint, byte[]> { [BecHash.Compute("texture")] = noise, [BecHash.Compute("config")] = [1] };
+        byte[] Pack(BecRepackCache? cache = null)
+        {
+            using var output = new MemoryStream();
+            source.Repack(output, changes, int.MaxValue, cache);
+            return output.ToArray();
+        }
+
+        var first = new BecRepackCache();
+        var bytes = Pack(first);
+        Assert.Equal(0, first.Reused);
+        using var installed = BecArchive.Open(new MemoryStream(bytes));
+        var warm = new BecRepackCache(installed, first.Digests);
+        Assert.Equal(bytes, Pack(warm));
+        Assert.Equal(3, warm.Reused);
+        Assert.Equal(first.Digests, warm.Digests);
+
+        changes[BecHash.Compute("config")] = [2]; // same length
+        var expected = Pack();
+        Assert.Equal(expected, Pack(warm));
+        Assert.Equal(2, warm.Reused);
+        Assert.True(installed.TryGetEntry("texture", out var texture));
+        bytes[texture.Offset] ^= 1;
+        Assert.Equal(expected, Pack(warm));
+        Assert.Equal(1, warm.Reused);
+        var invalid = new BecRepackCache(installed, [1, 2, 3]);
+        Assert.Equal(expected, Pack(invalid));
+        Assert.Equal(0, invalid.Reused);
+    }
+
+    [Fact]
+    public void Repack_preserves_shared_offsets_when_first_alias_is_replaced()
+    {
+        var stock = BuildArchive(("a", [8, 9], false, 0), ("b", [8, 9], false, 0), ("c", [8, 9], false, 2));
+        for (int i = 1; i < 3; i++)
+            BinaryPrimitives.WriteUInt32LittleEndian(stock.AsSpan(0x14 + i * 16), 0x800);
+        using var source = BecArchive.Open(new MemoryStream(stock));
+        using var output = new MemoryStream();
+        source.Repack(output, new Dictionary<uint, byte[]> { [source.Entries[0].Hash] = [7] }, int.MaxValue);
+        using var after = BecArchive.Open(output);
+        Assert.NotEqual(after.Entries[0].Offset, after.Entries[1].Offset);
+        Assert.Equal(after.Entries[1].Offset, after.Entries[2].Offset);
+        Assert.Equal(new byte[] { 7 }, after.Read(after.Entries[0]));
+        Assert.Equal(new byte[] { 8, 9 }, after.Read(after.Entries[2]));
+    }
+
+    [Fact]
+    public void Repack_stores_identical_replacements_of_shared_payload_once()
+    {
+        var stock = BuildArchive(("a", [8, 9], false, 0), ("b", [8, 9], false, 0), ("c", [8, 9], false, 0));
+        for (int i = 1; i < 3; i++)
+            BinaryPrimitives.WriteUInt32LittleEndian(stock.AsSpan(0x14 + i * 16), 0x800);
+        using var source = BecArchive.Open(new MemoryStream(stock));
+        var same = new byte[] { 5, 6, 7 };
+        var changes = new Dictionary<uint, byte[]>
+        {
+            [source.Entries[0].Hash] = same,
+            [source.Entries[1].Hash] = same.ToArray(),
+            [source.Entries[2].Hash] = [5, 6, 0],
+        };
+        using var output = new MemoryStream();
+        source.Repack(output, changes, int.MaxValue);
+        using var after = BecArchive.Open(output);
+        Assert.Equal(after.Entries[0].Offset, after.Entries[1].Offset);
+        Assert.NotEqual(after.Entries[0].Offset, after.Entries[2].Offset);
+        Assert.Equal(same, after.Read(after.Entries[1]));
+        Assert.Equal(new byte[] { 5, 6, 0 }, after.Read(after.Entries[2]));
+    }
+
+    [Fact]
+    public void Repack_preserves_mixed_raw_and_compressed_alias_metadata()
+    {
+        var stock = BuildArchive(("a", [1, 2], true, 0), ("b", [1, 2], true, 0));
+        using var before = BecArchive.Open(new MemoryStream(stock));
+        var first = before.Entries[0];
+        BinaryPrimitives.WriteUInt32LittleEndian(stock.AsSpan(0x24), first.Offset);
+        BinaryPrimitives.WriteUInt32LittleEndian(stock.AsSpan(0x28), 0);
+        BinaryPrimitives.WriteUInt32LittleEndian(stock.AsSpan(0x2C), first.StoredSize);
+        using var source = BecArchive.Open(new MemoryStream(stock));
+        using var output = new MemoryStream();
+        source.Repack(output, new Dictionary<uint, byte[]>(), int.MaxValue);
+        using var after = BecArchive.Open(output);
+        Assert.Equal(after.Entries[0].Offset, after.Entries[1].Offset);
+        Assert.True(after.Entries[0].IsCompressed);
+        Assert.False(after.Entries[1].IsCompressed);
+        Assert.Equal(source.Read(source.Entries[1]), after.Read(after.Entries[1]));
+    }
+
+    [Fact]
+    public void Repack_reports_worker_io_errors_without_aggregate_wrapper()
+    {
+        var stock = BuildArchive(("a", [1, 2], false, 0));
+        using var source = BecArchive.Open(new MemoryStream(stock[..^1]));
+        using var output = new MemoryStream();
+        Assert.Throws<EndOfStreamException>(() => source.Repack(output, new Dictionary<uint, byte[]>(), int.MaxValue));
+    }
+
+    [Fact]
     public void Rejects_wrong_magic() =>
         Assert.Throws<InvalidDataException>(() => BecArchive.Open(new MemoryStream(new byte[64])));
 }

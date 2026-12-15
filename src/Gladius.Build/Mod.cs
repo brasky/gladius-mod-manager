@@ -28,19 +28,36 @@ public sealed record ScriptStringPatch(string File, string Find, string With, st
 /// given, is the original bytes and is verified before writing.</summary>
 public sealed record XbePatch(long? FileOffset, uint? VirtualAddress, byte[] Bytes, byte[]? Expect, string Source);
 
+/// <summary><c>[[emu_patch]]</c>: replace bytes in the official emulator's translated game code
+/// (<c>xefu_*.dll</c> beside the package), the code that actually runs. <c>find</c> is a signature that
+/// must occur exactly once; <c>with</c> is the same length. See docs/patch-reference.md.</summary>
+public sealed record EmuPatch(byte[] Find, byte[] With, string Source);
+
 /// <summary>A mod folder: <c>mod.toml</c>, optional <c>files/</c> and <c>patches/*.toml</c>
 /// (see docs/modding-guide.md). Other parts of the format are not supported yet.</summary>
 public sealed class Mod
 {
+    public IReadOnlyList<ModSetting> Settings { get; private init; } = [];
+
     public required string Directory { get; init; }
+    public string? Category { get; private init; }
+    public string? Changelog { get; private init; }
+    public bool HasThumbnail { get; private init; }
+    public string? Authors { get; private init; }
     public required ModManifest Manifest { get; init; }
     /// <summary>Archive path → file on disk, from <c>files/</c>.</summary>
     public required IReadOnlyDictionary<string, string> Files { get; init; }
     public required IReadOnlyList<Patch> Patches { get; init; }
     /// <summary><c>[[xbe_patch]]</c> edits to the game executable.</summary>
     public IReadOnlyList<XbePatch> XbePatches { get; init; } = [];
+    /// <summary><c>[[emu_patch]]</c> edits to the emulator's translated game code.</summary>
+    public IReadOnlyList<EmuPatch> EmuPatches { get; init; } = [];
+    /// <summary>Whether installing this mod changes the emulator, not just the game package.</summary>
+    public bool ModifiesEmulator => XbePatches.Count > 0 || EmuPatches.Count > 0;
 
-    public static Mod Load(string directory)
+    public static Mod Load(string directory) => Load(directory, null);
+
+    public static Mod Load(string directory, IReadOnlyDictionary<string, string>? overrides)
     {
         var manifestPath = Path.Combine(directory, "mod.toml");
         if (!File.Exists(manifestPath)) throw new InvalidDataException($"{directory}: mod.toml not found.");
@@ -60,17 +77,25 @@ public sealed class Mod
             foreach (var f in System.IO.Directory.EnumerateFiles(filesDir, "*", SearchOption.AllDirectories))
                 files[Path.GetRelativePath(filesDir, f).Replace('\\', '/')] = f;
 
+        var settings = ModSetting.Read(m, overrides, manifestPath);
         var patches = new List<Patch>();
         var xbePatches = new List<XbePatch>();
+        var emuPatches = new List<EmuPatch>();
         var patchDir = Path.Combine(directory, "patches");
         if (System.IO.Directory.Exists(patchDir))
             foreach (var p in System.IO.Directory.EnumerateFiles(patchDir, "*.toml").Order(StringComparer.Ordinal))
             {
-                patches.AddRange(LoadPatches(p));
+                patches.AddRange(LoadPatches(p).Select(patch => ModSetting.Expand(patch, settings)));
                 xbePatches.AddRange(LoadXbePatches(p));
+                emuPatches.AddRange(LoadEmuPatches(p));
             }
 
-        return new Mod { Directory = directory, Manifest = manifest, Files = files, Patches = patches, XbePatches = xbePatches };
+        string? authors = m.TryGetValue("authors", out var names) && names is TomlArray list
+            ? string.Join(", ", list.OfType<string>()) : null;
+        return new Mod { Category = m.TryGetValue("category", out var category) ? category as string : null,
+            Changelog = m.TryGetValue("changelog", out var changelog) ? changelog as string : null,
+            HasThumbnail = File.Exists(Path.Combine(directory, "thumbnail.png")), Settings = settings, Directory = directory, Manifest = manifest, Authors = authors,
+            Files = files, Patches = patches, XbePatches = xbePatches, EmuPatches = emuPatches };
     }
 
     private static IEnumerable<Patch> LoadPatches(string path)
@@ -78,7 +103,7 @@ public sealed class Mod
         var t = Parse(path);
         foreach (var key in t.Keys)
         {
-            if (key is not ("replace" or "set" or "script_string" or "xbe_patch"))
+            if (key is not ("replace" or "set" or "script_string" or "xbe_patch" or "emu_patch"))
                 throw new NotSupportedException($"{path}: [[{key}]] patches are not supported yet.");
         }
         if (t.TryGetValue("replace", out var r))
@@ -111,6 +136,24 @@ public sealed class Mod
         }
     }
 
+    private static IEnumerable<EmuPatch> LoadEmuPatches(string path)
+    {
+        var t = Parse(path);
+        if (!t.TryGetValue("emu_patch", out var x)) yield break;
+        foreach (var p in (TomlTableArray)x)
+        {
+            byte[] find = ParseBytes(Str(p, "find", path), "find", path);
+            byte[] with = ParseBytes(Str(p, "with", path), "with", path);
+            if (find.Length != with.Length)
+                throw new InvalidDataException($"{path}: [[emu_patch]] 'find' ({find.Length}) and 'with' ({with.Length}) must be the same length.");
+            if (find.Length < 16)
+                throw new InvalidDataException($"{path}: [[emu_patch]] 'find' needs at least 16 bytes so it identifies one place.");
+            if (find.AsSpan().SequenceEqual(with))
+                throw new InvalidDataException($"{path}: [[emu_patch]] 'find' and 'with' are identical.");
+            yield return new EmuPatch(find, with, path);
+        }
+    }
+
     private static long ParseNumber(object? v, string key, string path)
     {
         string s = v as string ?? throw new InvalidDataException($"{path}: '{key}' must be a string like \"0x1234\".");
@@ -140,7 +183,7 @@ public sealed class Mod
         catch (TomlException ex) { throw new InvalidDataException($"{path}: {ex.Message}"); }
     }
 
-    private static string Str(TomlTable t, string key, string path) =>
+    internal static string Str(TomlTable t, string key, string path) =>
         t.TryGetValue(key, out var v) && v is string s ? s
             : throw new InvalidDataException($"{path}: missing string '{key}'.");
 }
@@ -208,6 +251,8 @@ public static class ModBuilder
                 Touch(file, id);
             }
         }
+        // The engine reads some of these files from its preload packs, not the loose copies.
+        BuildPakSync.Apply(result, readOriginal);
         return result;
     }
 

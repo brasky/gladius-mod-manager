@@ -1,9 +1,0 @@
-id      = "demo-green-text"
-name    = "Demo: Green Text"
-version = "0.1.0"
-authors = ["Gladius Mod Manager"]
-description = "Turns the default and menu text colors bright green. A minimal, visible test that installed mods reach the game."
-
-game = "4C410008"
-gmm  = ">=0.1"
-sync = "cosmetic"

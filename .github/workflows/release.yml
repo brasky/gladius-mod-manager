@@ -1,0 +1,77 @@
+# Run by hand (Actions → Release → Run workflow) with the version to publish. Creates the tag v<version>
+# and a GitHub Release with two downloads, neither needing .NET installed:
+#   GladiusModManager-<version>-win-x64.zip  the desktop app, with its own copy of gmm inside
+#   gmm-<version>-win-x64.zip                the command-line tool alone, as a single gmm.exe
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, e.g. 1.2.0 or 1.3.0-beta.1 (a version with a hyphen is marked as a pre-release)"
+        required: true
+        type: string
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ inputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "11.0.x"
+
+      - name: Check the version
+        shell: bash
+        run: |
+          if ! [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::'$VERSION' is not a version like 1.2.0 or 1.3.0-beta.1."; exit 1
+          fi
+          if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+             || git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null; then
+            echo "::error::v$VERSION is already released. Pick a new version."; exit 1
+          fi
+
+      - name: Test
+        run: |
+          dotnet build gladius-mod-manager.slnx -c Release -p:GmmInstallDir=
+          dotnet test tests/Gladius.Formats.Tests -c Release --no-build
+
+      - name: Publish
+        shell: bash
+        run: |
+          common="-c Release -r win-x64 --self-contained -p:Version=$VERSION -p:GmmInstallDir= -p:DebugType=none"
+          dotnet publish src/Gladius.Manager $common -o out/manager
+          dotnet publish src/Gladius.Cli $common -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o out/cli
+          cp LICENSE out/manager/ && cp LICENSE out/cli/
+          test -f out/manager/gmm.exe   # the app runs its bundled gmm for installs
+          out/cli/gmm.exe > /dev/null && out/manager/gmm.exe > /dev/null
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Compress-Archive out/manager/* "dist/GladiusModManager-$env:VERSION-win-x64.zip"
+          Compress-Archive out/cli/* "dist/gmm-$env:VERSION-win-x64.zip"
+          Get-ChildItem dist | ForEach-Object { "{0}  {1:N1} MB  SHA-256 {2}" -f $_.Name, ($_.Length / 1MB), (Get-FileHash $_.FullName).Hash }
+
+      - name: Create the release
+        shell: bash
+        run: |
+          pre=""; [[ "$VERSION" == *-* ]] && pre="--prerelease"
+          gh release create "v$VERSION" dist/*.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Gladius Mod Manager $VERSION" --generate-notes $pre

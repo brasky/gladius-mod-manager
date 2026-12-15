@@ -1,0 +1,55 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <!-- The EXE icon is the game's cover art, taken from the local install at build time so the repository
+         never carries it. Override with -p:GladiusContent=<folder holding Logo.png>. Without it, no icon. -->
+    <GladiusContent Condition="'$(GladiusContent)' == ''">C:\XboxGames\Gladius\Content</GladiusContent>
+    <GladiusCoverArt>$(GladiusContent)\Logo.png</GladiusCoverArt>
+    <GladiusIcon>$(MSBuildProjectDirectory)\obj\gladius-cover.ico</GladiusIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Avalonia.Desktop" Version="11.3.23" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.23" />
+    <ProjectReference Include="../Gladius.Cli/Gladius.Cli.csproj" />
+  </ItemGroup>
+
+  <UsingTask TaskName="PngToIco" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Source ParameterType="System.String" Required="true" />
+      <Destination ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        // An .ico holding the PNG as-is (supported since Windows Vista): 6-byte header, one 16-byte entry.
+        var png = System.IO.File.ReadAllBytes(Source);
+        if (png.Length < 24 || png[1] != (byte)'P' || png[2] != (byte)'N' || png[3] != (byte)'G')
+        {
+            Log.LogWarning("Skipping EXE icon: " + Source + " is not a PNG.");
+            return true;
+        }
+        int width = (png[16] << 24) | (png[17] << 16) | (png[18] << 8) | png[19];
+        int height = (png[20] << 24) | (png[21] << 16) | (png[22] << 8) | png[23];
+        System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(Destination));
+        using (var output = new System.IO.BinaryWriter(System.IO.File.Create(Destination)))
+        {
+            output.Write((ushort)0); output.Write((ushort)1); output.Write((ushort)1);
+            output.Write((byte)(width >= 256 ? 0 : width)); output.Write((byte)(height >= 256 ? 0 : height));
+            output.Write((byte)0); output.Write((byte)0);
+            output.Write((ushort)1); output.Write((ushort)32);
+            output.Write(png.Length); output.Write(6 + 16);
+            output.Write(png);
+        }
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
+  <Target Name="GladiusCoverIcon" BeforeTargets="CoreCompile;_CreateAppHost" Condition="Exists('$(GladiusCoverArt)')"
+          Inputs="$(GladiusCoverArt)" Outputs="$(GladiusIcon)">
+    <PngToIco Source="$(GladiusCoverArt)" Destination="$(GladiusIcon)" />
+  </Target>
+  <Target Name="UseGladiusCoverIcon" AfterTargets="GladiusCoverIcon" BeforeTargets="CoreCompile" Condition="Exists('$(GladiusIcon)')">
+    <PropertyGroup>
+      <ApplicationIcon>$(GladiusIcon)</ApplicationIcon>
+    </PropertyGroup>
+  </Target>
+</Project>

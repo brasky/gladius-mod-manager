@@ -1,0 +1,5 @@
+id = "blue-menu"
+name = "Blue Menu"
+version = "1.0.0"
+game = "4C410008"
+description = "Changes orange menu text to sky blue."

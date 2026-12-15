@@ -5,6 +5,7 @@
     <RootNamespace>Gladius.Cli</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="gmm-research" />
     <ProjectReference Include="..\Gladius.Formats\Gladius.Formats.csproj" />
     <ProjectReference Include="..\Gladius.Build\Gladius.Build.csproj" />
   </ItemGroup>
@@ -14,7 +15,7 @@
 
   <!--
     After every build, copy gmm to a fixed folder so it can live on PATH:
-    %LOCALAPPDATA%\GladiusModManager\bin (add it to PATH once; see README).
+    %LOCALAPPDATA%\GladiusModManager\bin (see docs/cli.md).
     Running from a copy also means a running gmm never locks the build output.
     Opt out with -p:GmmInstallDir= (empty).
   -->

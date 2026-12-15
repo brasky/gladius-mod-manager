@@ -7,7 +7,7 @@ Status: draft v0.1 (2026-12-10). Research and facts this design relies on are in
 
 **Goals**
 1. Let people make and share **asset mods** (textures, models, audio, text) and **gameplay mods**
-   (stats, skills, items, encounters, AI, rules) for the original-Xbox *Gladius*.
+   (stats, skills, items, encounters, AI, rules) for *Gladius*.
 2. Let mods compose: several mods enabled at once, with conflicts detected and reported.
 3. Support **online multiplayer** for battles via game-level netcode (deterministic command lockstep),
    including when mods are installed.
@@ -15,9 +15,8 @@ Status: draft v0.1 (2026-12-10). Research and facts this design relies on are in
    reproducible.
 
 **Principles**
-* **Back up before modifying the installed package.** Writing mods into `C:\XboxGames\Gladius` is
-  allowed (it is how the official emulator runs them), but GMM first backs up every file it will
-  touch and always installs from those originals. The Xbox app owns the folder and can repair it.
+* **Backups.** GMM backs up affected files before changing the installation.
+  Each install starts with the original files.
 * **No game content in the repo.** Only code, docs, and derived metadata (paths, offsets, hashes).
   Users supply their own copy of the game.
 * **Data first, code second.** Most mods should be data (token edits, assets). Code patches are
@@ -25,7 +24,7 @@ Status: draft v0.1 (2026-12-10). Research and facts this design relies on are in
 
 ## 2. Runtime targets
 
-| | Microsoft emulator (Xbox app) | xemu (open source OG-Xbox emulator) | Real hardware |
+| | Windows emulator | xemu (open source emulator) | Real hardware |
 |---|---|---|---|
 | Asset/gameplay mods | If the integrity test passes (research §7) | Yes, XISO output | Yes, XISO |
 | Code (XBE) mods | Same condition | Yes | Yes |
@@ -47,7 +46,7 @@ Status: draft v0.1 (2026-12-10). Research and facts this design relies on are in
                  └──────────────┬───────────────────────────────────┬────────────────────┘
                                 │ builds                            │ mailbox (shared RAM / GDB)
                                 ▼                                   ▼
-                 ┌──────────────────────────── emulated Xbox (xemu) ─────────────────────┐
+                 ┌──────────────────────────── emulated console (xemu) ─────────────────────┐
                  │ default.xbe (patched) + guest payload (C / x86 asm in a new section)   │
                  │   hooks: turn loop · human action input · swing meter · RNG · hashes   │
                  └────────────────────────────────────────────────────────────────────────┘
@@ -62,7 +61,7 @@ Status: draft v0.1 (2026-12-10). Research and facts this design relies on are in
 
 | Component | Responsibility | Notes |
 |---|---|---|
-| **Gladius.Formats** | Container and asset codecs. | Readers for GOD/SVOD, XDVDFS and BEC exist and are verified against the real game. Writers next. |
+| **Gladius.Formats** | Container and asset codecs. | GOD/SVOD, XDVDFS, BEC and PAK1 (`data/buildpaks/`) are verified against the real game. Also handles DogScript string tables and compiled `.tok.brf` skills. |
 | **Gladius.Tokens** | Lossless parse/serialize of the engine's `KEY: values` text files; field-level patch application. | Must round-trip byte-for-byte (CRLF, tabs, comments) so unchanged files produce identical output. |
 | **Gladius.Textures** | PTTP bundle ⇄ PNG/DDS (unswizzle, DXT decode/encode). | Format still to be decoded. |
 | **Gladius.Xbe** | XBE parse/rebuild, add sections, apply byte/asm patches, link guest COFF objects against a game symbol map. | Every patch declares the address ranges it touches; overlapping patches are rejected at build time. |
@@ -74,6 +73,8 @@ Status: draft v0.1 (2026-12-10). Research and facts this design relies on are in
 | **gmm / Gladius.Manager** | CLI for modders and CI; GUI for players. | GUI is cross-platform because xemu users are often on Linux / Steam Deck. |
 
 ## 5. Mod package format
+
+This section sketches future features. Use the [patch reference](patch-reference.md) for working syntax.
 
 ```
 mods/<mod-id>/
@@ -107,8 +108,9 @@ set = { SKILLPOWER = "12" }
 ```
 
 The exact record keys get decided per file type once `Gladius.Tokens` exists. Compiled sidecars
-(`skills_strings.bin`, `skills_lines.bin`) must be regenerated whenever their source changes. Whether
-we can regenerate them, or the engine rebuilds them, is an open question.
+are handled: GMM recompiles `skills.tok` into `gamestartup.pak` at build time and copies other
+edited loose files into the paks that hold them
+(see [buildpaks](research/platform-and-formats.md#buildpaks)).
 
 ## 6. Build pipeline
 
@@ -117,11 +119,14 @@ we can regenerate them, or the engine rebuilds them, is an open question.
 2. **Resolve** enabled mods: versions, dependencies, load order. Detect conflicts (same file
    replaced twice; same record field set twice; overlapping XBE patch ranges).
 3. **Merge:** files → token patches → texture re-encode → XBE patches + guest link.
+   Then sync the preload packs. Edited files the game reads from `data/buildpaks/*.pak` are
+   copied in, and `skills.tok` is recompiled to `skills.tok.brf`
+   ([BuildPakSync](../src/Gladius.Build/BuildPakSync.cs)).
 4. **Emit**
    * a BEC with a rewritten table: unchanged payloads copied verbatim, new ones appended, flags
      preserved, sorted by hash;
    * an XDVDFS image (XISO) for xemu / hardware;
-   * a GOD package, only if the integrity test shows the Microsoft emulator accepts it.
+   * a GOD package, only if the integrity test shows the Windows emulator accepts it.
 5. **Fingerprint:** SHA-256 over the canonical list of (path, content hash) for every
    sync-relevant file plus the patched XBE. Peers compare it before an online match.
 
@@ -130,7 +135,7 @@ archive chain. This avoids rewriting the 472 MB archive on every build and makes
 
 ## 7. Guest code and XBE patching
 
-* **Guest constraints:** Pentium III (i386 + SSE1, no SSE2), no OS beyond the Xbox kernel, the
+* **Guest constraints:** Pentium III (i386 + SSE1, no SSE2), no OS beyond the guest kernel, the
   game's own heap, 64 MB total RAM. Code lives in a new XBE section at a fixed address.
 * **Toolchain:** `clang -target i386-pc-windows-msvc -march=pentium3 -ffreestanding -fno-builtin
   -fno-stack-protector -O2 -c`. This produces COFF objects. Gladius.Xbe links them:
@@ -148,7 +153,7 @@ archive chain. This avoids rewriting the 472 MB archive on every build and makes
 
 ### 7.1 Mod API surface
 
-Mods get three API levels (user-facing description: [modding-guide.md](modding-guide.md)):
+The proposed API has three levels. See [current support](patch-reference.md) before writing a mod.
 
 | Level | Runs | API | Component |
 |---|---|---|---|
@@ -254,7 +259,7 @@ Ordered by preference. Each one needs a PoC first:
 3. **Small xemu patch.** Export a named shared-memory window over the guest physical range of
    `.gmmnet`. This is a few hundred lines of C, and we'd try to get it accepted upstream.
 
-The Microsoft emulator is **not** a netplay target: guest memory inside its translated-code
+The Windows emulator is **not** a netplay target: guest memory inside its translated-code
 process has no supported access path.
 
 ### 8.7 Transport and protocol
@@ -288,7 +293,7 @@ A (host)                    Server                    B
 |---|---|
 | Format codecs and build | Fast binary I/O over GBs, zlib, image codecs, determinism, testability |
 | XBE patching / linking | x86-32 assemble/disassemble, COFF parsing, precise byte control |
-| Guest code | Must run **inside the emulated Xbox**: freestanding i386, no runtime, tiny footprint, MSVC ABI |
+| Guest code | Must run **inside the emulated console**: freestanding i386, no runtime, tiny footprint, MSVC ABI |
 | Bridge | Shared memory / sockets, low-latency polling, cross-platform |
 | Netcode and server | Async networking, serialization, easy hosting |
 | GUI | Cross-platform desktop (Windows + Linux/Steam Deck for xemu users) |
@@ -310,7 +315,7 @@ A (host)                    Server                    B
 ### 9.3 Verdict
 
 **Yes, GMM can be written in .NET, with one exception: code that runs inside the
-emulated Xbox.**
+emulated console.**
 
 * **.NET 10 (LTS)** for everything on the host: formats, build pipeline, XBE patcher/linker, bridge,
   netcode, server, CLI, GUI. Proof: `Gladius.Formats` reads all 26,558 archive entries straight
@@ -351,32 +356,54 @@ src/Gladius.Build/          mod resolution + emit                  [M1-M2]
 src/Gladius.Bridge/         emulator memory mailbox                [M4]
 src/Gladius.Net/            lockstep + transport                   [M5]
 src/Gladius.Server/         lobby / relay                          [M5]
-src/Gladius.Manager/        Avalonia GUI                           [M6]
+src/Gladius.Manager/        Avalonia local manager                 [exists]
 guest/                      C/asm payloads + game-symbols.toml     [M3+]
 tests/                      unit tests (synthetic data); game-file tests opt-in via env var
 ```
 
 ## 11. Roadmap
 
+### Player workflow
+
+The local manager can ship independently of multiplayer. Both clients use `Gladius.Build`
+for folder discovery, settings validation, ordered profiles and patch resolution. Installed
+mods come from the last successful install record. Other known folders remain available with
+their saved settings. The desktop runs the adjacent `gmm` player commands for changes and launch,
+displaying their output. Advanced `gmm mods` commands still support staged changes.
+This keeps one backup and recovery implementation. The desktop currently targets Windows
+packages for installation. XISO creation remains a CLI command.
+
+Next steps in order of player impact
+
+1. Preview conflicts and removals before writing. Incremental installs already plan from
+   the original backup files before modifying the package. Extend this to full installs
+   and retain the previous working mod set if a write fails.
+2. Return structured progress, warnings and results from a shared installer service.
+   Test both clients against the same synthetic package and verify rollback after a failed write.
+3. Remember verified game and library locations, add a desktop XISO destination and test
+   the full workflow on Linux. Keep archive import separate from the [GitHub registry](registry.md), which downloads only the files listed at a pinned commit.
+
+### Longer-term milestones
+
 | Milestone | Deliverable | Exit criteria |
 |---|---|---|
 | **M0** ✅ | Research + read-only .NET readers | `gmm bec-verify` passes on the installed game |
-| **M1** | BEC writer, XDVDFS (XISO) writer; integrity test on the Microsoft emulator | A one-line `gametweaks.tok` change visibly works in xemu; GOD viability known |
+| **M1** | BEC writer, XDVDFS (XISO) writer; integrity test on the Windows emulator | A one-line `gametweaks.tok` change visibly works in xemu; GOD viability known |
 | **M2** | Tokens library, mod manifest, build pipeline, PTTP decode | Two mods editing the same file merge cleanly; one texture replaced in-game |
 | **M3** | XBE layer: new section, Iced patches, clang→COFF link, symbol map | A C payload runs in-game (e.g. on-screen version/debug toggle) |
 | **M4** | Netplay research: battle loop, human input, swing meter, RNG site classification; bridge PoC | .NET reads/writes the guest mailbox at ≥30 Hz in xemu; RNG sites classified |
 | **M5** | Netplay alpha: 1v1 exhibition over the relay, turn checks, replays | 20 consecutive online battles without desync |
-| **M6** | Avalonia manager, lobby UX, spectating; GOD output if allowed | Non-technical users can install mods and play online |
+| **M6** | Manager lobby UX, spectating and online profiles | Non-technical users can install mods and play online |
 
 ## 12. Risks and open questions
 
 | Risk | Impact | Mitigation |
 |---|---|---|
-| Microsoft emulator rejects modified packages | Mods are xemu/hardware-only | Integrity test early (M1); xemu is the design's primary target anyway |
+| Windows emulator rejects modified packages | Mods are xemu/hardware-only | Integrity test early (M1); xemu is the design's primary target anyway |
 | Gameplay depends on frame time or other hidden nondeterminism | Lockstep desyncs | Turn checks catch it early; host-authoritative fallback |
 | RNG site classification is wrong | Subtle desyncs | Dynamic tracing plus long soak tests; per-turn RNG check pinpoints the turn |
-| Compiled sidecars (`*_strings.bin`, `*_lines.bin`) need regeneration | Token edits ignored or crash | Reverse the format in M2 or find the engine rebuild path |
+| Compiled sidecars (`*_strings.bin`, `*_lines.bin`) need regeneration | Token edits ignored or crash | Resolved: format reversed, GMM recompiles into `gamestartup.pak` |
 | No supported xemu memory-access path at needed rate | Bridge blocked | Three backend options; upstreamable patch as last resort |
 | 64 MB RAM budget | Big texture or guest code mods crash | Build-time budget report per bundle; keep guest payload small |
-| Installed package updated by the Xbox app | Ingest breaks | Vanilla-hash verification at ingest; offsets keyed by XBE hash |
+| Installed package updated by the launcher | Ingest breaks | Vanilla-hash verification at ingest; offsets keyed by XBE hash |
 | Remaining archive paths unnamed | Modders see hashes | Keep growing `known-paths.txt`; unnamed files extract by hash + guessed extension |

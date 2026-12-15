@@ -63,6 +63,39 @@ public sealed class GodPackageWriter : IDisposable
         }
     }
 
+    /// <summary>Compare within each SVOD group, writing only changed blocks.</summary>
+    public long WriteChanged(long offset, ReadOnlySpan<byte> data, Span<byte> scratch)
+    {
+        if (scratch.Length < GodPackage.BlockSize) throw new ArgumentException("Need at least one block.", nameof(scratch));
+        long written = 0;
+        while (!data.IsEmpty)
+        {
+            long block = offset / GodPackage.BlockSize;
+            int inner = (int)(offset % GodPackage.BlockSize);
+            int remaining = GodPackage.DataBlocksPerGroup - (int)(block % GodPackage.DataBlocksPerGroup);
+            int n = Math.Min(Math.Min(data.Length, scratch.Length), remaining * GodPackage.BlockSize - inner);
+            var (file, physical) = GodPackage.BlockToPhysical(block);
+            var fs = Stream(file);
+            fs.Position = physical + inner;
+            fs.ReadExactly(scratch[..n]);
+            for (int pos = 0; pos < n;)
+            {
+                int length = Math.Min(n - pos, GodPackage.BlockSize - (inner + pos) % GodPackage.BlockSize);
+                var part = data.Slice(pos, length);
+                if (!part.SequenceEqual(scratch.Slice(pos, length)))
+                {
+                    fs.Position = physical + inner + pos;
+                    fs.Write(part);
+                    written += length;
+                }
+                pos += length;
+            }
+            offset += n;
+            data = data[n..];
+        }
+        return written;
+    }
+
     /// <summary>Flushes everything written to disk.</summary>
     public void Flush()
     {

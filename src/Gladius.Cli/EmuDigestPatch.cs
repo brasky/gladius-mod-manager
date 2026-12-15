@@ -1,5 +1,3 @@
-using Gladius.Formats.Containers;
-
 namespace Gladius.Cli;
 
 /// <summary>
@@ -80,30 +78,6 @@ internal static class EmuDigestPatch
         fs.WriteByte(0x75); // jmp -> jne
         Console.WriteLine($"Emulator patch removed: {Path.GetFileName(dll)} (digest check restored).");
         return true;
-    }
-
-    public static int RunApply(string package)
-    {
-        Install.EnsureNotRunning();
-        if (!Apply(ContentDir(package), Install.DefaultBackupDir(TitleOf(package))))
-        {
-            Console.WriteLine("Could not find the emulator's digest-check site. Is this the Gladius install, and a supported emulator version?");
-            return 1;
-        }
-        return 0;
-    }
-
-    public static int RunRemove(string package)
-    {
-        Install.EnsureNotRunning();
-        if (!Remove(ContentDir(package))) Console.WriteLine("The emulator is not patched; nothing to do.");
-        return 0;
-    }
-
-    private static uint TitleOf(string package)
-    {
-        using var g = GodPackage.Open(Path.GetFullPath(package));
-        return g.TitleId;
     }
 
     private static int IndexOf(byte[] haystack, byte[] needle)

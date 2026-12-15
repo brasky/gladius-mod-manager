@@ -5,13 +5,57 @@ using Gladius.Formats.Containers;
 namespace Gladius.Cli;
 
 /// <summary>
-/// gmm - Gladius Mod Manager command-line tool. Only install/restore write to game files.
+/// gmm - Gladius Mod Manager command-line tool. Player actions apply changes to the installed package.
 /// </summary>
 public static class Program
 {
-    private const string Usage = """
+    private const string PlayerHelp = """
         gmm - Gladius Mod Manager
 
+          gmm browse <folder>                   find local mods in a folder
+          gmm registry                          show registries and their status
+          gmm registry add <owner/repo>         add a trusted GitHub registry
+          gmm registry enable|disable|remove <owner/repo>
+          gmm browse --online                   list mods from enabled registries
+          gmm install <id> --online             download, verify and install a registry mod
+          gmm install owner/repo:id@version --online  choose a release (--replace to switch sources)
+          gmm install <id-or-folder>            add a mod to the installed game
+          gmm list                              show installed mods in load order
+          gmm updates                           check installed versions across enabled registries
+          gmm update <id> | --all               update one mod or all eligible mods together
+          gmm settings <id>                     show available choices
+          gmm set <id> <key> <value>            apply a setting
+          gmm reset <id>                        restore the mod's defaults
+          gmm order <id> (--before <id> | --after <id> | --first | --last)
+          gmm order <id> <id>...                put installed mods in this order
+          gmm uninstall <id>                    remove a mod and keep its settings
+          gmm restore                           restore the original game
+          gmm launch                            start Gladius through the Xbox app
+
+        Close Gladius before making changes. Use --game <DefaultPackage> for another location.
+        Run gmm --help for advanced profiles, disc, archive and XISO commands.
+        """;
+
+    private const string Usage = PlayerHelp + "\n\n" + """
+        Registry maintainers:
+          gmm registry publish <registry-dir> <mod-dir> <owner/repo> <commit> [folder]
+                                                add a version to mods/<id>.json and rebuild index.json
+          gmm registry withdraw|restore <registry-dir> <id> <version>
+                                                stop or resume offering one version
+          gmm registry index <registry-dir>     rebuild index.json from the mod files
+          gmm registry check <registry-dir>     validate the mod files and index
+          gmm registry verify <registry-dir> [id...]
+                                                download every offered version without installing
+          gmm install <id>[@version] --registry <registry-dir>
+                                                install a release from a local registry checkout, e.g. an unmerged pull request
+
+        Advanced profiles (--profile <file>, --backup <dir>):
+          gmm mods <action>                     edit the list without changing the game
+          gmm install <pkg>                     apply the enabled list
+          gmm install <pkg> <mod-dir>...        replace the entire set with those folders
+          gmm restore <pkg>                     restore the original game
+        """ + "\n" + ModsCommand.Usage + "\n\n" + """
+        Inspection and modding tools
         Sources (<src>): path to a GOD package header (...\Content\Game\DefaultPackage),
                          an XISO / full disc image, or (for bec-* commands) a gladius.bec file.
 
@@ -25,20 +69,6 @@ public static class Program
           gmm hash <path>...                    print the BEC hash of archive paths
           gmm god-verify <pkg>                  check the package's SVOD hash tree
 
-          Mod list (stored per user; --profile <file> uses another list):
-        """ + "\n" + ModsCommand.Usage + "\n" + """
-
-          Installing (writes to the installed package; originals are backed up first):
-          gmm install <pkg> [--backup <dir>]    restore originals, then apply the enabled mods in load order
-          gmm install <pkg> <mod-dir>...        same, with exactly these mods instead of the mod list
-          gmm restore <pkg> [--backup <dir>]    put the original files back
-          gmm launch                            start Gladius through the Xbox app
-
-          Native code mods ([[xbe_patch]] edits to default.xbe; install applies these automatically):
-          gmm emu-patch <pkg>                   one-time: bypass the emulator's XBE section-digest
-                                                check so edited code runs (install does this for you)
-          gmm emu-unpatch <pkg>                 undo the emulator patch (restore also does this)
-
           Expanded disc image for xemu (reads <src> only; no GOD size limit):
           gmm build-xiso <src> <out.iso>        the enabled mods from the mod list
           gmm build-xiso <src> <out.iso> <mod-dir>...   exactly these mods
@@ -49,15 +79,19 @@ public static class Program
 
     public static int Main(string[] args)
     {
-        if (args.Length == 0 || args[0] is "-h" or "--help")
+        if (args.Length == 0 || args[0] is "help" or "-h" or "--help" || args.Contains("--help"))
         {
-            Console.WriteLine(Usage);
-            return args.Length == 0 ? 1 : 0;
+            Console.WriteLine(args.Length == 0 ? PlayerHelp : Usage);
+            return 0;
         }
         try
         {
             return args[0] switch
             {
+                "registry" => RegistryCommand.Run(args).GetAwaiter().GetResult(),
+                "install" when args.Contains("--registry") && args.Contains("--online") => Fail("Use either --online or --registry <folder>, not both."),
+                "install" when args.Contains("--registry") => RegistryCommand.FromFolder(args).GetAwaiter().GetResult(),
+                "browse" or "install" when args.Contains("--online") => RegistryCommand.Online(args).GetAwaiter().GetResult(),
                 "info" => Info(args[1]),
                 "disc-ls" => DiscList(args[1]),
                 "disc-extract" => DiscExtract(args[1], args[2], args.Length > 3 ? args[3] : null),
@@ -67,24 +101,10 @@ public static class Program
                 "bec-verify" => BecVerify(args[1]),
                 "hash" => Hash(args.Skip(1)),
                 "god-verify" => GodVerify(args[1]),
-                "install" => Install.Run(args[1],
-                    ModsCommand.InstallList(Positional(args, 2, required: false), Option(args, "--profile")),
-                    Option(args, "--backup"),
-                    ModsCommand.DisabledRows(Positional(args, 2, required: false), Option(args, "--profile"))),
-                "mods" => ModsCommand.Run(WithoutOptions(args, 1, "--profile", "--backup"),
-                    Option(args, "--profile"), Option(args, "--backup")),
-                "status" => ModsCommand.Status(Option(args, "--profile"), Option(args, "--backup")),
-                "restore" => Install.Restore(args[1], Option(args, "--backup")),
                 "launch" => Install.Launch(),
-                "poke" => Poke.Run(args[1], args[2], args.Skip(3).ToArray()),
-                "unpoke" => Poke.Unpoke(args[1]),
-                "emu-patch" => EmuDigestPatch.RunApply(args[1]),
-                "emu-unpatch" => EmuDigestPatch.RunRemove(args[1]),
-                "build-xiso" => BuildXiso.Run(args[1], args[2], args.Contains("--no-mods")
-                    ? []
-                    : ModsCommand.InstallList(Positional(args.Where(a => a is not ("--no-mods" or "--compact")).ToArray(), 3, required: false),
-                                              Option(args, "--profile")),
-                    compact: args.Contains("--compact")),
+                "updates" or "update" or "mods" or "list" or "browse" or "add" or "remove" or "enable" or "disable" or "order"
+                    or "settings" or "set" or "reset" or "install" or "uninstall" or "restore" or "status" or "build-xiso"
+                    => ModsCommand.Dispatch(args),
                 _ => Fail($"Unknown command '{args[0]}'.\n\n{Usage}"),
             };
         }
@@ -93,7 +113,9 @@ public static class Program
             return Fail($"Missing arguments.\n\n{Usage}");
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or NotSupportedException
-                                       or UnauthorizedAccessException or InvalidOperationException)
+                                       or UnauthorizedAccessException or InvalidOperationException
+                                       or InvalidCastException or FormatException or ArgumentException
+                                       or HttpRequestException or OperationCanceledException)
         {
             return Fail(ex.Message);
         }
@@ -111,37 +133,6 @@ public static class Program
         if (i >= 0 && i + 1 < args.Length) return args[i + 1];
         var bundled = Path.Combine(AppContext.BaseDirectory, "known-paths.txt");
         return File.Exists(bundled) ? bundled : null;
-    }
-
-    private static string? Option(string[] args, string name)
-    {
-        int i = Array.IndexOf(args, name);
-        return i >= 0 && i + 1 < args.Length ? args[i + 1] : null;
-    }
-
-    /// <summary>Arguments from <paramref name="start"/>, minus the named options and their values.</summary>
-    private static List<string> WithoutOptions(string[] args, int start, params string[] names)
-    {
-        var result = new List<string>();
-        for (int i = start; i < args.Length; i++)
-        {
-            if (names.Contains(args[i])) { i++; continue; }
-            result.Add(args[i]);
-        }
-        return result;
-    }
-
-    /// <summary>Arguments from <paramref name="start"/> that are not options or option values.</summary>
-    private static List<string> Positional(string[] args, int start, bool required = true)
-    {
-        var result = new List<string>();
-        for (int i = start; i < args.Length; i++)
-        {
-            if (args[i].StartsWith("--", StringComparison.Ordinal)) { i++; continue; }
-            result.Add(args[i]);
-        }
-        if (result.Count == 0 && required) throw new IndexOutOfRangeException();
-        return result;
     }
 
     private static int GodVerify(string src)

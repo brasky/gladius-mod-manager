@@ -18,13 +18,13 @@ internal static class BuildXiso
 
     /// <param name="compact">Rebuild the archive with <see cref="BecArchive.Repack"/> (smaller, slower, moves
     /// payloads) instead of appending replacements after the original payloads.</param>
-    public static int Run(string source, string output, IReadOnlyList<string> modDirs, bool compact = false)
+    public static int Run(string source, string output, IReadOnlyList<Mod> mods, bool compact = false)
     {
         source = Path.GetFullPath(source);
         output = Path.GetFullPath(output);
         if (string.Equals(source, output, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("The output must not be the source.");
-        var mods = modDirs.Select(Mod.Load).ToList();
+        foreach (var mod in mods) ModRegistry.CheckDownloadedMod(mod);
         var sw = Stopwatch.StartNew();
 
         using var disc = Program.OpenDisc(source);

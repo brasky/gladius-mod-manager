@@ -50,6 +50,80 @@ public sealed class SvodWriterTests : IDisposable
     }
 
     [Fact]
+    public void Compact_suffix_matches_full_staging_and_preserves_directory_references()
+    {
+        var path = BuildPackage();
+        const int sector = Xdvdfs.SectorSize;
+        using (var header = File.OpenWrite(path))
+        {
+            header.Position = 0x392;
+            header.WriteByte(64); // enough logical blocks for the tiny test disc
+        }
+        using (var writer = GodPackageWriter.Open(path))
+        {
+            byte[] descriptor = new byte[sector];
+            Xdvdfs.Magic.CopyTo(descriptor);
+            BinaryPrimitives.WriteUInt32LittleEndian(descriptor.AsSpan(20), 5);
+            BinaryPrimitives.WriteUInt32LittleEndian(descriptor.AsSpan(24), sector);
+            writer.WriteLogical(0, descriptor);
+            writer.WriteLogical(2 * sector, [1, 2]);
+            writer.WriteLogical(3 * sector, [1, 2]); // de-duplicated prefix
+            writer.WriteLogical(5 * sector, XdvdfsDirectory.Encode([
+                new("a", 2, 2, 0x80), new("b", 3, 2, 0x80), new("gladius.bec", 6, 1, 0x80),
+                new("tail", 7, 3, 0x80)]));
+            writer.WriteLogical(7 * sector, [7, 8, 9]);
+        }
+        using var package = GodPackage.Open(path);
+        var disc = new Xdvdfs(package);
+        var target = disc.Find("gladius.bec")!;
+        var first = new XdvdfsRepack(package, disc, target);
+        using var old = new MemoryStream();
+        first.Stage(old, new MemoryStream([1]));
+        var next = new XdvdfsRepack(package, disc, target, first.Layout);
+        Assert.True(next.ReusedLayout);
+        using var replacement = new MemoryStream(new byte[sector + 1]);
+        using var full = new MemoryStream();
+        using var tail = new MemoryStream();
+        var root = first.Stage(full, replacement);
+        Assert.Equal(root, next.Stage(tail, replacement, out long retained, reusePrefix: true));
+        Assert.Equal(sector, retained); // root sector points to a file that moved
+        Assert.Equal(full.ToArray(), old.ToArray().Take((int)retained).Concat(tail.ToArray()).ToArray());
+        Assert.False(new XdvdfsRepack(package, disc, target, first.Layout with { DirectoryKey = "stale" }).ReusedLayout);
+        var bad = first.Layout.Sources.ToArray();
+        bad[0] = -1;
+        Assert.False(new XdvdfsRepack(package, disc, target, first.Layout with { Sources = bad }).ReusedLayout);
+    }
+
+    [Fact]
+    public void Incremental_writes_skip_equal_blocks_and_restore_old_bytes_across_file_boundaries()
+    {
+        string pkg = BuildPackage();
+        string data1 = Path.Combine(pkg + ".data", "Data0001");
+        string original = Path.Combine(_dir, "original");
+        File.Copy(data1, original);
+        long boundary = GodPackage.DataBlocksPerFile * GodPackage.BlockSize;
+        var scratch = new byte[1 << 20];
+        var data = new byte[2 * GodPackage.BlockSize + 5];
+        data[0] = 42;
+        data[^1] = 23;
+        using (var writer = GodPackageWriter.Open(pkg))
+        {
+            Assert.Equal(5, writer.WriteChanged(boundary - 3, data, scratch));
+            Assert.Equal(0, writer.WriteChanged(boundary - 3, data, scratch));
+        }
+        using (var source = GodPackage.Open(pkg, new Dictionary<string, string> { [data1] = original }))
+        {
+            var bytes = new byte[data.Length];
+            source.ReadLogical(boundary - 3, bytes);
+            Assert.Equal(42, bytes[0]);
+            Assert.Equal(0, bytes[^1]);
+        }
+        using (var writer = GodPackageWriter.Open(pkg))
+            Assert.Equal(5, writer.WriteChanged(boundary - 3, new byte[data.Length], scratch));
+        Assert.Empty(SvodHashTree.Verify(pkg));
+    }
+
+    [Fact]
     public void Writes_data_blocks_only()
     {
         var pkg = BuildPackage();

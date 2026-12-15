@@ -1,9 +1,0 @@
-id      = "fast-cutscenes"
-name    = "Fast World-Map Cutscenes"
-version = "0.1.0"
-authors = ["Gladius Mod Manager"]
-description = "Plays the story scenes on the world map (the party walking between towns, with subtitles) at 3x speed, then returns the game to normal speed."
-
-game = "4C410008"
-gmm  = ">=0.1"
-sync = "cosmetic"

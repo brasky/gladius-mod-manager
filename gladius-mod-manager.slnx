@@ -3,6 +3,7 @@
     <Project Path="src/Gladius.Build/Gladius.Build.csproj" />
     <Project Path="src/Gladius.Cli/Gladius.Cli.csproj" />
     <Project Path="src/Gladius.Formats/Gladius.Formats.csproj" />
+    <Project Path="src/Gladius.Manager/Gladius.Manager.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Gladius.Formats.Tests/Gladius.Formats.Tests.csproj" />

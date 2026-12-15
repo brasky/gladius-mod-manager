@@ -1,21 +1,15 @@
 # Emulator research tools (proof-of-concept / live-debug harness)
 
-These Python scripts are the throwaway-grade proof-of-concept harness used to reverse-engineer how
-the **official Microsoft Xbox Original backward-compatibility emulator** runs Gladius, and to answer
-the question *"can we make native code / header changes to the game?"*.
+These Python scripts trace how the Windows emulator loads and runs Gladius.
 
 They are kept for reference and reproducibility. They are **not** part of the `gmm` build and are not
 needed to use the mod manager. The conclusions they produced are written up in
 [`../../docs/research/platform-and-formats.md`](../../docs/research/platform-and-formats.md) — see
 **Tests H through M** in section 7.
 
-> Scope: all of this targets the official emulator on the user's own machine, modding a game they own.
-> Nothing here is required for normal modding — the shipped, reliable mod surface is data / script /
-> texture edits and the engine's DogScript VM.
-
 ## Headline finding
 
-The emulator does **not** execute the XBE directly. It loads a set of Microsoft-precompiled,
+The emulator does **not** execute the XBE directly. It loads a set of precompiled,
 **ahead-of-time (AOT) translated images**, selected by a hash of the XBE's identity:
 
 - `xefu_69c41281_*.dll` (~1.6 MB) — the loader / startup shim.
@@ -39,13 +33,13 @@ Consequences, each demonstrated with the tools here:
 
 - Windows (x64), Python 3.11+.
 - `pip install capstone` (disassembly; used by `emutrace.py` and `crashinfo.py`).
-- The Gladius BC title installed, and `gmm` built (for `gmm launch` / `gmm poke` / `gmm emu-patch`).
+- The Gladius BC title installed, and the [research CLI](../Gladius.Research) built separately with `dotnet build research/Gladius.Research` from the repository root. The examples assume its `bin/Debug/net10.0` directory is on PATH.
 - Run the scripts from this directory (they resolve sibling imports via their own path), e.g.
   `python -I emudbg.py probe`.
 
 These scripts attach to / read / write the running `Emu.exe` via the Win32 debug and process APIs.
 They are destructive to a *running* game session only (they can park, break into, or terminate it);
-they never modify installed files themselves — file edits are done through `gmm`. Terminate is done
+they never modify installed files themselves — file edits are done through `gmm-research`. Terminate is done
 via `OpenProcess(PROCESS_TERMINATE)+TerminateProcess` because `taskkill` needs elevation this context
 lacks.
 
@@ -61,7 +55,7 @@ lacks.
 
 ## Typical automated cycle (no manual restarts)
 
-1. Patch a spin-wait into the xefu DLL (parks boot at the verify) and/or `gmm poke` the XBE for the
+1. Patch a spin-wait into the xefu DLL (parks boot at the verify) and/or `gmm-research poke` the XBE for the
    experiment.
 2. `gmm launch`, then `python -I emudbg.py waitpark` to wait for the parked state.
 3. Run `emutrace.py` / `crashinfo.py` / `sampler.py` as needed.
