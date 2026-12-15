@@ -158,21 +158,32 @@ OPENER = urllib.request.build_opener(NoRedirect)
 
 
 def fetch(repo, commit, path, keep=False):
-    """Streams one file with no size limit. Returns its SHA-256 and, with keep, its bytes."""
+    """Streams one file with no size limit. Returns its SHA-256, its size and, with keep, its bytes."""
     url = f"https://raw.githubusercontent.com/{repo}/{commit}/{path}"
-    digest, kept = hashlib.sha256(), bytearray()
+    digest, kept, size = hashlib.sha256(), bytearray(), 0
     try:
         with OPENER.open(url, timeout=120) as response:
             while chunk := response.read(MiB):
                 digest.update(chunk)
+                size += len(chunk)
                 if keep:
                     kept += chunk
     except urllib.error.HTTPError as e:
         raise Problem(f"{url}: GitHub returned {e.code}")
-    return digest.hexdigest(), bytes(kept)
+    return digest.hexdigest(), size, bytes(kept)
+
+
+def size_text(size):
+    if size < 1024:
+        return f"{size:,} bytes"
+    for unit in ("KiB", "MiB", "GiB", "TiB"):
+        size /= 1024
+        if size < 1024 or unit == "TiB":
+            return f"{size:,.1f} {unit}"
 
 
 def download(r):
+    """Downloads and checks one version. Returns its file count and total size in bytes."""
     where = f"{r['id']} {r['version']}"
 
     def get(name):
@@ -184,7 +195,7 @@ def download(r):
     # One download per CPU core at a time; results come back in name order.
     with ThreadPoolExecutor(max_workers=os.cpu_count() or 1) as pool:
         fetched = list(pool.map(get, names))
-    for name, (actual, data) in zip(names, fetched):
+    for name, (actual, _, data) in zip(names, fetched):
         digest = r["files"][name]
         if actual.upper() != digest.upper():
             raise Problem(f"{where}: {name} does not match its SHA-256 at {r['commit']}")
@@ -205,7 +216,9 @@ def download(r):
                 raise Problem(f"{where}: {name} is not valid TOML: {e}")
             if "xbe_patch" in patch or "emu_patch" in patch:
                 raise Problem(f"{where}: {name} has native patches, which registry installs don't support")
-    print(f"Verified {where} from {r['repository']}@{r['commit']}")
+    total = sum(size for _, size, _ in fetched)
+    print(f"Verified {where} from {r['repository']}@{r['commit']}: {len(names):,} files, {size_text(total)}")
+    return len(names), total
 
 
 def main():
@@ -242,6 +255,7 @@ def main():
         if actual != expected_index(mods):
             problems.append("index.json does not match the mod files; run gmm registry index")
 
+    report = []
     targets = sorted(mods) if args.download_all else sorted(set(args.download))
     for name in targets:
         if name not in mods:
@@ -249,11 +263,15 @@ def main():
                 print(f"{name}: mod file removed; nothing to download")
             continue
         for r in listed(mods[name]):
+            row = [r["id"], r["version"], f"`{r['repository']}@{r['commit'][:8]}`"]
             try:
-                download(r)
+                files, total = download(r)
+                report.append(row + [f"{files:,}", size_text(total), "Verified"])
             except Problem as e:
                 problems.append(str(e))
+                report.append(row + ["", "", "Failed"])
 
+    write_summary(report)
     for problem in problems:
         print(f"::error::{problem}" if os.environ.get("GITHUB_ACTIONS") else problem)
     if problems:
@@ -263,6 +281,21 @@ def main():
         print(f"Wrote index.json ({len(expected_index(mods)['mods'])} mods).")
     print(f"Registry OK: {len(mods)} mods, {sum(len(m['versions']) for m in mods.values())} versions.")
     return 0
+
+
+def write_summary(report):
+    """Adds the download table to the GitHub Actions job summary."""
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not path:
+        return
+    lines = ["## Registry downloads", ""]
+    if report:
+        lines += ["| Mod | Version | Source | Files | Download size | Result |", "|---|---|---|--:|--:|---|"]
+        lines += ["| " + " | ".join(row) + " |" for row in report]
+    else:
+        lines.append("No mod versions were downloaded.")
+    with open(path, "a", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n\n")
 
 
 if __name__ == "__main__":
