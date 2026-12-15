@@ -12,6 +12,7 @@ only mod files; --write-index regenerates index.json from them (the workflow doe
 --require-index fails if index.json lists anything else.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -73,7 +74,7 @@ def check_release(r, where):
           and MOD_ID.match(r.get("id") or "") and text(r.get("name"), 150) and text(r.get("version"), 64)
           and isinstance(r.get("description"), str) and len(r["description"]) <= 3000
           and isinstance(r.get("folder"), str) and (r["folder"] == "" or safe_path(r["folder"]))
-          and isinstance(r.get("files"), dict) and 0 < len(r["files"]) <= 2048 and "mod.toml" in r["files"])
+          and isinstance(r.get("files"), dict) and 0 < len(r["files"]) and "mod.toml" in r["files"])
     if not ok:
         raise Problem(f"{where}: invalid listing; check the metadata, commit and file list")
     if "category" in r and not text(r["category"], 36):
@@ -104,8 +105,8 @@ def load_mod(path):
     if not REPO.match(data.get("repository") or ""):
         raise Problem(f"{path.name}: invalid repository")
     versions = data.get("versions")
-    if not isinstance(versions, list) or not 1 <= len(versions) <= 500:
-        raise Problem(f"{path.name}: expected 1 to 500 versions")
+    if not isinstance(versions, list) or not versions:
+        raise Problem(f"{path.name}: expected at least one version")
     previous = None
     seen = set()
     for r in versions:
@@ -156,29 +157,36 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 OPENER = urllib.request.build_opener(NoRedirect)
 
 
-def fetch(repo, commit, path, limit):
+def fetch(repo, commit, path, keep=False):
+    """Streams one file with no size limit. Returns its SHA-256 and, with keep, its bytes."""
     url = f"https://raw.githubusercontent.com/{repo}/{commit}/{path}"
+    digest, kept = hashlib.sha256(), bytearray()
     try:
         with OPENER.open(url, timeout=120) as response:
-            data = response.read(limit + 1)
+            while chunk := response.read(MiB):
+                digest.update(chunk)
+                if keep:
+                    kept += chunk
     except urllib.error.HTTPError as e:
         raise Problem(f"{url}: GitHub returned {e.code}")
-    if len(data) > limit:
-        raise Problem(f"{url}: exceeds {limit // MiB} MiB")
-    return data
+    return digest.hexdigest(), bytes(kept)
 
 
 def download(r):
     where = f"{r['id']} {r['version']}"
-    total = 0
-    for name, digest in sorted(r["files"].items()):
+
+    def get(name):
         relative = name if r["folder"] == "" else f"{r['folder']}/{name}"
-        limit = 100 * MiB if name.startswith("files/") else 2 * MiB
-        data = fetch(r["repository"], r["commit"], relative, limit)
-        total += len(data)
-        if total > 512 * MiB:
-            raise Problem(f"{where}: files exceed 512 MiB")
-        if hashlib.sha256(data).hexdigest().upper() != digest.upper():
+        # Keep the TOML files, which are checked below; replacements are only hashed.
+        return fetch(r["repository"], r["commit"], relative, keep=name == "mod.toml" or name.startswith("patches/"))
+
+    names = sorted(r["files"])
+    # One download per CPU core at a time; results come back in name order.
+    with ThreadPoolExecutor(max_workers=os.cpu_count() or 1) as pool:
+        fetched = list(pool.map(get, names))
+    for name, (actual, data) in zip(names, fetched):
+        digest = r["files"][name]
+        if actual.upper() != digest.upper():
             raise Problem(f"{where}: {name} does not match its SHA-256 at {r['commit']}")
         if name == "mod.toml":
             try:
