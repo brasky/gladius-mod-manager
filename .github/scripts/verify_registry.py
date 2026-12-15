@@ -129,9 +129,23 @@ def listed(mod):
     return [v for v in mod["versions"] if v["version"] not in mod.get("withdrawn", [])]
 
 
+def prerelease(version):
+    return SEMVER.match(version).group(4) is not None
+
+
 def expected_index(mods):
-    latest = [listed(m)[0] for m in mods.values() if listed(m)]
-    return {"schema": SCHEMA, "mods": sorted(latest, key=lambda r: r["id"])}
+    """Each mod's newest offered version, plus its newest stable one when the newest is a pre-release."""
+    entries = []
+    for name in sorted(mods):
+        offered = listed(mods[name])
+        if not offered:
+            continue
+        entries.append(offered[0])
+        if prerelease(offered[0]["version"]):
+            stable = next((v for v in offered if not prerelease(v["version"])), None)
+            if stable:
+                entries.append(stable)
+    return {"schema": SCHEMA, "mods": entries}
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
