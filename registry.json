@@ -1,4 +1,19 @@
 {
   "schema": 1,
-  "mods": []
+  "mods": [
+    {
+      "id": "empower-anywhere",
+      "name": "Empower Anywhere",
+      "version": "0.1.0",
+      "description": "Empower Self no longer makes you move the cursor back onto yourself. Press A on any square and the caster still gets the buff.",
+      "repository": "brasky/gladius-empower-anywhere",
+      "commit": "f5b5bbd8d467c0d8622b65b4bcddb474ca7a7975",
+      "folder": "",
+      "files": {
+        "mod.toml": "BE4003FC3A302A6CB15CD3F31B73DFC3701FAB8B41A6EF965768824A82B92E50",
+        "patches/skills.toml": "E8E0366A418B95475970893129810FB8DAA9E6AFC1D20F6A7559E772FFDBECFF"
+      },
+      "category": "Quality of Life"
+    }
+  ]
 }
