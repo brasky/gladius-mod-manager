@@ -33,6 +33,7 @@ internal sealed partial class ManagerWindow
     private Button applyOrder = null!;
     private Button discardOrder = null!;
     private Button[] actions = [];
+    private Button? settingsButton;
     private TextBlock orderNotice = null!;
     private CancellationTokenSource? browsing;
     private int columns = 2;
@@ -59,6 +60,7 @@ internal sealed partial class ManagerWindow
         var launch = Button("▶   Launch Gladius", () => Run("launch"), true);
         launch.IsVisible = OperatingSystem.IsWindows();
         var settings = Button("Settings", OpenSettings);
+        settingsButton = settings;
         var bar = Row(settings, launch);
         DockPanel.SetDock(bar, Dock.Right);
         top.Children.Add(bar);

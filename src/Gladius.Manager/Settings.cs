@@ -146,6 +146,15 @@ internal sealed partial class ManagerWindow
             logNotice));
         body.Children.Add(new Separator());
         body.Children.Add(Label("About", 18, Gold));
+        body.Children.Add(Label("Gladius Mod Manager " + AppVersion.Display, 14));
+        if (appUpdate is { } update)
+        {
+            body.Children.Add(Label($"(!)  Version {update.Version} is available.", 14, Gold));
+            body.Children.Add(new HyperlinkButton
+            {
+                Content = "Download it from GitHub", NavigateUri = new Uri(update.Url), Padding = new Thickness(0), Foreground = Gold
+            });
+        }
         string project = "https://github.com/" + ModRegistry.DefaultRepository;
         body.Children.Add(new HyperlinkButton
         {

@@ -7,6 +7,8 @@
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <Deterministic>true</Deterministic>
+    <!-- The Release workflow passes -p:Version; anything built locally is a development build. -->
+    <Version Condition="'$(Version)' == ''">0.0.0-dev</Version>
   </PropertyGroup>
   <!--
     Release EXEs are trimmed (see .github/workflows/release.yml). JSON reads these collection types by

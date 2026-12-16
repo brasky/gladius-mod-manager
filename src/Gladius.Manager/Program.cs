@@ -109,7 +109,7 @@ internal sealed partial class ManagerWindow : Window
         Reload();
         HookNavigation();
         Visit();
-        Opened += (_, _) => LoadOnline();
+        Opened += (_, _) => { LoadOnline(); CheckForAppUpdate(); };
     }
 
     // The logo is read from the player's own install (Content\Logo.png, next to the Game folder) so the
@@ -235,6 +235,27 @@ internal sealed partial class ManagerWindow : Window
         }
         catch (Exception ex) { log.Text = ex.Message; AppLog.Write(ex); }
         Render();
+    }
+
+    /// <summary>A newer release of the manager, once the startup check has found one.</summary>
+    private AppRelease? appUpdate;
+
+    private async void CheckForAppUpdate()
+    {
+        try
+        {
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+            appUpdate = await AppVersion.CheckAsync(http, ModRegistry.DefaultRepository, AppVersion.Current);
+            if (appUpdate != null && settingsButton != null)
+            {
+                settingsButton.Content = "Settings  (!)";
+                settingsButton.Foreground = Gold;
+            }
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException)
+        {
+            AppLog.Write($"Checking for a newer version of the manager failed: {ex.Message}");
+        }
     }
 
     private async void LoadOnline()
