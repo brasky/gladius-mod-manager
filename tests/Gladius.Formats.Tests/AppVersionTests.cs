@@ -28,8 +28,11 @@ public class AppVersionTests
     public void Offers_stable_releases_and_the_same_pre_release_line(string tag, string current, bool offered) =>
         Assert.Equal(offered, AppVersion.IsOffered(tag, current));
 
+    // The test build may be a local one (0.0.0-dev) or stamped by the Release workflow, so check that
+    // the shown version agrees with whichever it is rather than assume one.
     [Fact]
-    public void Local_builds_are_development_builds() => Assert.True(AppVersion.IsDevelopment);
+    public void The_shown_version_matches_how_it_was_built() =>
+        Assert.Equal(AppVersion.IsDevelopment, AppVersion.Display.StartsWith("Development build", StringComparison.Ordinal));
 
     [Fact]
     public async Task Picks_the_newest_offered_release()
