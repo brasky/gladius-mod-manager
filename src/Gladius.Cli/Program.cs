@@ -132,7 +132,32 @@ public static class Program
         int i = Array.IndexOf(args, "--names");
         if (i >= 0 && i + 1 < args.Length) return args[i + 1];
         var bundled = Path.Combine(AppContext.BaseDirectory, "known-paths.txt");
-        return File.Exists(bundled) ? bundled : null;
+        return File.Exists(bundled) ? bundled : EmbeddedNames();
+    }
+
+    /// <summary>
+    /// A single-file release has no known-paths.txt beside it: write the copy built into gmm to the local
+    /// data folder, refreshed whenever this build's copy differs.
+    /// </summary>
+    private static string? EmbeddedNames()
+    {
+        using var stream = typeof(Program).Assembly.GetManifestResourceStream("known-paths.txt");
+        if (stream == null) return null;
+        using var buffer = new MemoryStream();
+        stream.CopyTo(buffer);
+        string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "GladiusModManager", "known-paths.txt");
+        try
+        {
+            if (!File.Exists(path) || !File.ReadAllBytes(path).AsSpan().SequenceEqual(buffer.ToArray()))
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.WriteAllBytes(path, buffer.ToArray());
+            }
+            return path;
+        }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
     }
 
     private static int GodVerify(string src)

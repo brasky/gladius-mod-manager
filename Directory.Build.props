@@ -8,4 +8,12 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <Deterministic>true</Deterministic>
   </PropertyGroup>
+  <!--
+    Release EXEs are trimmed (see .github/workflows/release.yml). JSON reads these collection types by
+    reflection, which trimming can't see, so their libraries are kept whole.
+  -->
+  <ItemGroup Condition="'$(PublishTrimmed)' == 'true'">
+    <TrimmerRootAssembly Include="System.Collections" />
+    <TrimmerRootAssembly Include="System.ObjectModel" />
+  </ItemGroup>
 </Project>

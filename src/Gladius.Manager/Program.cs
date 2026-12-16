@@ -14,9 +14,20 @@ namespace Gladius.Manager;
 
 internal sealed class App : Application
 {
+    /// <summary>The argument that makes this EXE run as gmm, so the release can ship as one file.</summary>
+    public const string GmmSwitch = "--gmm";
+
     [STAThread]
-    public static void Main(string[] args) =>
-        AppBuilder.Configure<App>().UsePlatformDetect().StartWithClassicDesktopLifetime(args);
+    public static int Main(string[] args)
+    {
+        if (args.Length == 0 || args[0] != GmmSwitch)
+            return AppBuilder.Configure<App>().UsePlatformDetect().StartWithClassicDesktopLifetime(args);
+        // A windowed EXE has no console, so write UTF-8 to the pipes the manager reads.
+        var utf8 = new System.Text.UTF8Encoding(false);
+        Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), utf8) { AutoFlush = true });
+        Console.SetError(new StreamWriter(Console.OpenStandardError(), utf8) { AutoFlush = true });
+        return Gladius.Cli.Program.Main(args[1..]);
+    }
 
     public override void Initialize()
     {
@@ -321,10 +332,13 @@ internal sealed partial class ManagerWindow : Window
             }
             SetBusy(true);
             log.Text = $"Running {verb}…";
-            var start = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "gmm.exe" : "gmm"))
+            // Installs run in a separate process: this same EXE, started as gmm.
+            var start = new ProcessStartInfo(Environment.ProcessPath!)
             {
-                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
+                StandardOutputEncoding = System.Text.Encoding.UTF8, StandardErrorEncoding = System.Text.Encoding.UTF8
             };
+            start.ArgumentList.Add(App.GmmSwitch);
             start.ArgumentList.Add(verb);
             foreach (var arg in args) start.ArgumentList.Add(arg);
             if (timed)

@@ -10,7 +10,10 @@
     <ProjectReference Include="..\Gladius.Build\Gladius.Build.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <None Include="..\..\data\known-paths.txt" Link="known-paths.txt" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Loose beside gmm for builds; built in for single-file releases, which leave it out. -->
+    <None Include="..\..\data\known-paths.txt" Link="known-paths.txt" CopyToOutputDirectory="PreserveNewest"
+          CopyToPublishDirectory="Never" />
+    <EmbeddedResource Include="..\..\data\known-paths.txt" LogicalName="known-paths.txt" />
   </ItemGroup>
 
   <!--

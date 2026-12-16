@@ -1,7 +1,7 @@
 # Run by hand (Actions → Release → Run workflow) with the version to publish. Creates the tag v<version>
-# and a GitHub Release with two downloads, neither needing .NET installed:
-#   GladiusModManager-<version>-win-x64.zip  the desktop app, with its own copy of gmm inside
-#   gmm-<version>-win-x64.zip                the command-line tool alone, as a single gmm.exe
+# and a GitHub Release with two standalone EXEs, neither needing .NET installed:
+#   GladiusModManager.exe  the desktop app; it runs its own built-in copy of gmm for installs
+#   gmm.exe                the command-line tool alone
 name: Release
 
 on:
@@ -54,24 +54,26 @@ jobs:
       - name: Publish
         shell: bash
         run: |
-          common="-c Release -r win-x64 --self-contained -p:Version=$VERSION -p:GmmInstallDir= -p:DebugType=none"
-          dotnet publish src/Gladius.Manager $common -o out/manager
-          dotnet publish src/Gladius.Cli $common -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o out/cli
-          cp LICENSE out/manager/ && cp LICENSE out/cli/
-          test -f out/manager/gmm.exe   # the app runs its bundled gmm for installs
-          out/cli/gmm.exe > /dev/null && out/manager/gmm.exe > /dev/null
-
-      - name: Package
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory dist | Out-Null
-          Compress-Archive out/manager/* "dist/GladiusModManager-$env:VERSION-win-x64.zip"
-          Compress-Archive out/cli/* "dist/gmm-$env:VERSION-win-x64.zip"
-          Get-ChildItem dist | ForEach-Object { "{0}  {1:N1} MB  SHA-256 {2}" -f $_.Name, ($_.Length / 1MB), (Get-FileHash $_.FullName).Hash }
+          # One trimmed, compressed EXE each. Trimming leaves this code and its packages whole (partial
+          # mode) and only drops unused parts of .NET; Directory.Build.props keeps what JSON needs.
+          flags="-c Release -r win-x64 --self-contained -p:Version=$VERSION -p:GmmInstallDir= -p:DebugType=none
+            -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true
+            -p:PublishTrimmed=true -p:TrimMode=partial -p:JsonSerializerIsReflectionEnabledByDefault=true
+            -p:SuppressTrimAnalysisWarnings=true -p:EnableTrimAnalyzer=false"
+          dotnet publish src/Gladius.Manager $flags -o out/manager
+          dotnet publish src/Gladius.Cli $flags -o out/cli
+          mkdir dist
+          cp out/manager/Gladius.Manager.exe dist/GladiusModManager.exe
+          cp out/cli/gmm.exe dist/gmm.exe
+          ls out/manager out/cli
+          # Smoke test the trimmed builds: JSON, TOML and the app's built-in gmm.
+          dist/gmm.exe registry check .
+          dist/GladiusModManager.exe --gmm registry check . | cat
+          for f in dist/*.exe; do echo "$f $(stat -c %s "$f") bytes SHA-256 $(sha256sum "$f" | cut -d' ' -f1)"; done
 
       - name: Create the release
         shell: bash
         run: |
           pre=""; [[ "$VERSION" == *-* ]] && pre="--prerelease"
-          gh release create "v$VERSION" dist/*.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+          gh release create "v$VERSION" dist/*.exe --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "Gladius Mod Manager $VERSION" --generate-notes $pre
