@@ -310,8 +310,8 @@ internal sealed partial class ManagerWindow
         updates.Content = $"Updates  ({available})";
         updateAll.IsVisible = showUpdates;
         updateProblem.IsVisible = browsing == null && catalog.Errors.Length > 0;
-        updateAll.IsEnabled = available > 0 && browsing == null && !busy;
-        foreach (var button in actions) button.IsEnabled = !busy;
+        updateAll.IsEnabled = available > 0 && browsing == null && !Working;
+        foreach (var button in actions) button.IsEnabled = !Working;
         applyOrder.IsVisible = discardOrder.IsVisible = orderNotice.IsVisible = showInstalled && pendingOrder != null;
         foreach (var button in new[] { browse, installed, updates })
         {
@@ -526,7 +526,7 @@ internal sealed partial class ManagerWindow
         }
         row.PointerPressed += (_, e) =>
         {
-            if (busy || !e.GetCurrentPoint(row).Properties.IsLeftButtonPressed) return;
+            if (Working || !e.GetCurrentPoint(row).Properties.IsLeftButtonPressed) return;
             start = e.GetPosition(list);
             e.Pointer.Capture(row);
             e.Handled = true;
@@ -580,9 +580,9 @@ internal sealed partial class ManagerWindow
     private ContextMenu Menu(ModCard item)
     {
         var menu = new ContextMenu();
-        void Add(string header, Action action, bool enabled = true)
+        void Add(string header, Action action, bool enabled = true, bool whileBusy = false)
         {
-            var entry = new MenuItem { Header = header, IsEnabled = enabled && !busy };
+            var entry = new MenuItem { Header = header, IsEnabled = enabled && (whileBusy || !Working) };
             entry.Click += (_, _) =>
             {
                 try { action(); }
@@ -606,15 +606,8 @@ internal sealed partial class ManagerWindow
         {
             int index = profile.IndexOf(item.Id);
             bool replaces = index >= 0 && profile.Mods[index].Enabled;
-            Add(replaces ? "Replace installed version" : item.Remote != null ? "Download and install" : "Install", () =>
-            {
-                if (item.Remote == null) Run("install", item.Key);
-                else
-                {
-                    listing = item.Remote;
-                    Run("online");
-                }
-            });
+            Add(IsQueued(item) ? "Remove from queue" : replaces ? "Replace installed version"
+                : item.Remote != null ? "Download and install" : "Install", () => Install(item), !IsInstalling(item), whileBusy: true);
         }
         if (item.Remote == null && Directory.Exists(item.Key))
             Add("Open folder", () => _ = Launcher.LaunchDirectoryInfoAsync(new DirectoryInfo(item.Key)));
@@ -628,7 +621,7 @@ internal sealed partial class ManagerWindow
 
     private Button Act(Button button)
     {
-        button.IsEnabled = !busy;
+        button.IsEnabled = !Working;
         return button;
     }
 
@@ -737,7 +730,7 @@ internal sealed partial class ManagerWindow
                 view.Add(Act(Button("Uninstall", () => Run("uninstall", entry.Id))));
                 foreach (var setting in mod?.Settings ?? [])
                 {
-                    var choice = new ComboBox { ItemsSource = setting.Choices, SelectedItem = setting.Value, MinWidth = 100, IsEnabled = !busy };
+                    var choice = new ComboBox { ItemsSource = setting.Choices, SelectedItem = setting.Value, MinWidth = 100, IsEnabled = !Working };
                     choice.SelectionChanged += (_, _) =>
                     {
                         if (choice.SelectedItem is string value && value != setting.Value) Run("set", entry.Id, setting.Key, value);
@@ -754,8 +747,12 @@ internal sealed partial class ManagerWindow
             !(item.Check?.State == UpdateState.Current && listing?.Key == item.Check.Listing?.Latest.Key))
         {
             if (mod?.ModifiesEmulator == true) view.Add(Label("Installation also modifies the emulator.", 14, Gold));
-            view.Add(Act(Button(hasId ? "Replace installed version" : listing == null ? "Install" : "Download and install",
-                () => { if (item.Remote != null) Run("online"); else Run("install", item.Key); }, true)));
+            // Stays usable while another change runs: a click then queues the install.
+            var install = Button(IsInstalling(item) ? "Installing…" : IsQueued(item) ? "Queued · click to remove"
+                : hasId ? "Replace installed version" : listing == null ? "Install" : "Download and install",
+                () => Install(item with { Remote = listing }), !IsQueued(item));
+            install.IsEnabled = !IsInstalling(item);
+            view.Add(install);
         }
         // Where a mod comes from is detail for those who want it: collapsed unless opened, and it stays
         // open for that mod across refreshes.

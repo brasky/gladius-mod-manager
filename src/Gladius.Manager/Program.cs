@@ -6,6 +6,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia.Themes.Fluent;
+using Avalonia.Threading;
 using Gladius.Build;
 using Gladius.Cli;
 using Gladius.Formats.Containers;
@@ -63,6 +64,18 @@ internal sealed partial class ManagerWindow : Window
     private bool showUpdates;
     private RegistryMod? listing;
     private CancellationTokenSource? downloading;
+    /// <summary>Installs waiting for the one running now, in click order.</summary>
+    private readonly List<QueuedInstall> queue = [];
+    /// <summary>The key of the mod being installed now, if the running job is an install.</summary>
+    private string? installing;
+
+    /// <summary>
+    /// A change is running or queued. Launch, updates and the other changes stay disabled until the queue
+    /// is empty, including the moment between one queued install and the next.
+    /// </summary>
+    private bool Working => busy || installing != null || queue.Count > 0;
+
+    private sealed record QueuedInstall(string Key, string Name, RegistryMod? Remote);
     private List<string>? pendingOrder;
     private readonly Avalonia.Media.Imaging.Bitmap? logo;
 
@@ -266,9 +279,46 @@ internal sealed partial class ManagerWindow : Window
         }
     }
 
-    private async void Run(string verb, params string[] args)
+    private void Run(string verb, params string[] args) => Execute(verb, args, listing, null);
+
+    /// <summary>
+    /// Installs a mod from Browse, or queues it when another change is running. Clicking a queued mod
+    /// again takes it out of the queue.
+    /// </summary>
+    private void Install(ModCard item)
     {
-        if (busy) return;
+        var job = new QueuedInstall(item.Remote?.Key ?? item.Key, item.Name, item.Remote);
+        if (installing == job.Key) return;
+        if (queue.FindIndex(q => q.Key == job.Key) is int index and >= 0)
+        {
+            queue.RemoveAt(index);
+            log.Text = $"Removed {job.Name} from the queue.";
+        }
+        else if (Working)
+        {
+            queue.Add(job);
+            log.Text = $"Queued {job.Name}. It installs after the current change ({queue.Count} waiting).";
+        }
+        else
+        {
+            Start(job);
+            return;
+        }
+        Render();
+    }
+
+    private void Start(QueuedInstall job) =>
+        Execute(job.Remote != null ? "online" : "install", job.Remote != null ? [] : [job.Key], job.Remote, job.Key);
+
+    private bool IsQueued(ModCard item) => queue.Any(q => q.Key == (item.Remote?.Key ?? item.Key));
+
+    private bool IsInstalling(ModCard item) => installing != null && installing == (item.Remote?.Key ?? item.Key);
+
+    private async void Execute(string verb, string[] args, RegistryMod? chosenListing, string? installKey)
+    {
+        // Only the queue itself may start a change while others are waiting.
+        if (busy || (installKey == null && Working)) return;
+        installing = installKey;
         try
         {
             // Installing, removing or launching would leave a staged load order behind, so ask first.
@@ -283,7 +333,7 @@ internal sealed partial class ManagerWindow : Window
             }
             if (verb == "online")
             {
-                var chosen = listing ?? throw new InvalidOperationException("Select a mod first.");
+                var chosen = chosenListing ?? throw new InvalidOperationException("Select a mod first.");
                 SetBusy(true);
                 downloading = new CancellationTokenSource();
                 log.Text = $"Verifying {chosen.Name}…";
@@ -368,11 +418,8 @@ internal sealed partial class ManagerWindow : Window
             if (process.ExitCode != 0)
                 AppLog.Write($"gmm {verb} {string.Join(" ", args)} failed (exit code {process.ExitCode}):\n{error}{output}");
             log.CaretIndex = process.ExitCode == 0 ? log.Text.Length : 0;
-            if (timed && process.ExitCode == 0 && verb is "install" or "restore" or "uninstall")
-            {
-                _ = ShowTab(verb == "install");
-                if (showInstalled) selected = args[0];
-            }
+            // Installing leaves the player where they are, so they can keep picking mods.
+            if (timed && process.ExitCode == 0 && verb is "restore" or "uninstall") _ = ShowTab(false);
         }
         catch (Exception ex) { log.Text = ex.Message; AppLog.Write(ex); }
         finally
@@ -380,9 +427,16 @@ internal sealed partial class ManagerWindow : Window
             downloading?.Dispose();
             downloading = null;
             busy = false;
+            installing = null;
             Cursor = null;
             if (verb != "launch") Reload();
             else Render();
+            if (queue.Count > 0)
+            {
+                var next = queue[0];
+                queue.RemoveAt(0);
+                Dispatcher.UIThread.Post(() => Start(next));
+            }
         }
     }
 
